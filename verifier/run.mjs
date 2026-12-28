@@ -44,6 +44,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -445,18 +446,45 @@ async function runApiSuite(infra) {
 // ---------------------------------------------------------------- UI suite (vitest + jsdom)
 function runUiSuite(infra) {
   const specSrc = join(here, 'ui', 'verifier.spec.tsx');
-  const destDir = join(frontendDir, 'src', '__verifier__');
-  const destFile = join(destDir, 'verifier.spec.tsx');
-  mkdirSync(destDir, { recursive: true });
-  copyFileSync(specSrc, destFile);
+
+  // A per-run, exclusive staging directory under the candidate's src/.
+  //   - never overwrites an existing candidate file/directory (a path conflict is reported);
+  //   - never removes a candidate directory recursively: only the one file this run copied
+  //     and the (now empty) staging directory this run created are cleaned up.
+  const runId = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const stagingName = `__verifier_${runId}__`;
+  const stagingDir = join(frontendDir, 'src', stagingName);
+  const stagedSpec = join(stagingDir, 'verifier.spec.tsx');
+
+  if (existsSync(stagingDir)) {
+    infra.push(`UI suite staging path conflict: ${stagingDir} already exists — refusing to overwrite it`);
+    return null;
+  }
+  try {
+    mkdirSync(stagingDir, { recursive: false }); // exclusive create; throws if the path appeared meanwhile
+  } catch (e) {
+    infra.push(`could not create the UI suite staging directory ${stagingDir} (${e.code ?? e.message})`);
+    return null;
+  }
+  try {
+    copyFileSync(specSrc, stagedSpec);
+  } catch (e) {
+    try {
+      rmdirSync(stagingDir);
+    } catch {
+      /* ignore */
+    }
+    infra.push(`could not copy the UI suite spec into ${stagingDir} (${e.code ?? e.message})`);
+    return null;
+  }
 
   const tmp = mkdtempSync(join(tmpdir(), 'verifier-ui-'));
   const jsonFile = join(tmp, 'ui.json');
   try {
-    console.log('== run UI suite (vitest + jsdom)');
+    console.log(`== run UI suite (vitest + jsdom, staged in src/${stagingName})`);
     const r = run(
       'npx',
-      ['vitest', 'run', 'src/__verifier__', '--reporter=json', `--outputFile=${jsonFile}`],
+      ['vitest', 'run', stagingName, '--reporter=json', `--outputFile=${jsonFile}`],
       { cwd: frontendDir, env: { ...process.env, CI: '1' }, timeout: 300000 },
     );
     const parsed = readJsonReport(jsonFile, 'UI suite', r.status, infra);
@@ -467,7 +495,18 @@ function runUiSuite(infra) {
     if (!parsed) console.error((stripAnsi(r.stdout) + '\n' + stripAnsi(r.stderr)).slice(-3000));
     return { results, summary, runner };
   } finally {
-    rmSync(destDir, { recursive: true, force: true });
+    // clean up only what this run created: the staged spec file, then the (empty) directory
+    // with a non-recursive rmdir (anything else left inside by someone else is never deleted).
+    try {
+      rmSync(stagedSpec, { force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      rmdirSync(stagingDir);
+    } catch (e) {
+      console.error(`[verifier] could not remove the UI staging directory ${stagingDir}: ${e.code ?? e.message}`);
+    }
     rmSync(tmp, { recursive: true, force: true });
   }
 }

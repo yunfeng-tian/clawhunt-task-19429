@@ -117,7 +117,8 @@ test('REG pagination walks all tasks without duplicates', async () => {
     const r = await get(`/tasks?page=${page}&pageSize=10`);
     assert.equal(r.status, 200);
     assert.equal(r.body.total, 60);
-    assert.equal(r.body.page, page);
+    assert.equal(r.body.page, page, 'page must echo the requested page');
+    assert.equal(r.body.pageSize, 10, 'pageSize must echo the requested pageSize');
     assert.equal(r.body.items.length, 10);
     for (const t of r.body.items) {
       assert.ok(!seen.has(t.id), `duplicate id ${t.id} on page ${page}`);
@@ -127,6 +128,15 @@ test('REG pagination walks all tasks without duplicates', async () => {
   }
   assert.equal(count, 60);
   assert.equal(seen.size, 60);
+
+  // non-default page/pageSize: the response must echo exactly what was requested
+  const odd = await get('/tasks?page=2&pageSize=7');
+  assert.equal(odd.status, 200);
+  assert.equal(odd.body.page, 2);
+  assert.equal(odd.body.pageSize, 7);
+  assert.equal(odd.body.total, 60);
+  assert.equal(odd.body.items.length, 7);
+  assert.deepEqual(odd.body.items.map((t) => t.id), [53, 52, 51, 50, 49, 48, 47]);
 });
 
 test('REG filter by status returns only matching items', async () => {
@@ -274,6 +284,8 @@ test('NEW all 20 status-project combinations match on the seed dataset', async (
       // full result: total, items count, complete ID set, order, filter match
       const full = await get(`/tasks?${label}&pageSize=50`);
       assert.equal(full.status, 200);
+      assert.equal(full.body.page, 1, `${label}: page echo`);
+      assert.equal(full.body.pageSize, 50, `${label}: pageSize echo (50)`);
       assert.equal(full.body.total, expected.length, `${label}: total=${full.body.total}, expected ${expected.length}`);
       assert.equal(full.body.items.length, expected.length, `${label}: items count`);
       assert.deepEqual(full.body.items.map((t) => t.id), expectedIds, `${label}: ids and order`);
@@ -289,7 +301,8 @@ test('NEW all 20 status-project combinations match on the seed dataset', async (
         const r = await get(`/tasks?${label}&pageSize=2&page=${page}`);
         assert.equal(r.status, 200);
         assert.equal(r.body.total, expected.length, `${label}: total on page ${page}`);
-        assert.equal(r.body.page, page);
+        assert.equal(r.body.page, page, `${label}: page echo on page ${page}`);
+        assert.equal(r.body.pageSize, 2, `${label}: pageSize echo (2) on page ${page}`);
         const want = expectedIds.slice((page - 1) * 2, page * 2);
         assert.deepEqual(r.body.items.map((t) => t.id), want, `${label}: page ${page} ids (pageSize=2)`);
         collected.push(...r.body.items.map((t) => t.id));
@@ -314,7 +327,8 @@ test('NEW filtered pagination stays consistent across pages', async () => {
       assert.equal(r.status, 200);
       if (total === null) total = r.body.total;
       assert.equal(r.body.total, total, `total must be stable across pages (status=${status}, page ${page})`);
-      assert.equal(r.body.page, page);
+      assert.equal(r.body.page, page, `page echo (status=${status}, page ${page})`);
+      assert.equal(r.body.pageSize, 10, `pageSize echo (status=${status}, page ${page})`);
       collected.push(...r.body.items.map((t) => t.id));
     }
     assert.equal(total, expectedIds.length, `status=${status} total must equal the filtered count`);
@@ -332,16 +346,22 @@ test('NEW out-of-range filtered page keeps filtered total', async () => {
 
   const wide = await get('/tasks?status=done&pageSize=50');
   assert.equal(wide.status, 200);
+  assert.equal(wide.body.page, 1);
+  assert.equal(wide.body.pageSize, 50, 'pageSize echo (50)');
   assert.equal(wide.body.items.length, 15);
   assert.equal(wide.body.total, 15);
 
   const combo = await get('/tasks?status=done&project=alpha&page=2');
   assert.equal(combo.status, 200);
+  assert.equal(combo.body.page, 2, 'page echo (2)');
+  assert.equal(combo.body.pageSize, 10, 'pageSize echo (default 10)');
   assert.deepEqual(combo.body.items, []);
   assert.equal(combo.body.total, 3);
 
   const comboPaged = await get('/tasks?status=done&project=alpha&pageSize=2&page=2');
   assert.equal(comboPaged.status, 200);
+  assert.equal(comboPaged.body.page, 2);
+  assert.equal(comboPaged.body.pageSize, 2, 'pageSize echo (2)');
   assert.equal(comboPaged.body.items.length, 1);
   assert.equal(comboPaged.body.total, 3);
 });
@@ -355,6 +375,8 @@ test('NEW synthetic dataset: all 20 combinations are computed from data', async 
     const expected = expectedFor(all, status, null);
     const r = await getSynth(`/tasks?status=${status}&pageSize=50`);
     assert.equal(r.status, 200);
+    assert.equal(r.body.page, 1);
+    assert.equal(r.body.pageSize, 50, `synthetic status=${status}: pageSize echo (50)`);
     assert.equal(r.body.total, expected.length, `synthetic status=${status}: total=${r.body.total}, expected ${expected.length}`);
     assert.equal(r.body.items.length, expected.length);
     assert.deepEqual(r.body.items.map((t) => t.id), expected.map((t) => t.id), `synthetic status=${status}: ids and order`);
@@ -364,6 +386,8 @@ test('NEW synthetic dataset: all 20 combinations are computed from data', async 
     const expected = expectedFor(all, null, project);
     const r = await getSynth(`/tasks?project=${project}&pageSize=50`);
     assert.equal(r.status, 200);
+    assert.equal(r.body.page, 1);
+    assert.equal(r.body.pageSize, 50, `synthetic project=${project}: pageSize echo (50)`);
     assert.equal(r.body.total, expected.length, `synthetic project=${project}: total=${r.body.total}, expected ${expected.length}`);
     assert.deepEqual(r.body.items.map((t) => t.id), expected.map((t) => t.id), `synthetic project=${project}: ids and order`);
     assert.ok(r.body.items.every((t) => t.project === project));
@@ -376,6 +400,8 @@ test('NEW synthetic dataset: all 20 combinations are computed from data', async 
       const expected = expectedFor(all, status, project);
       const r = await getSynth(`/tasks?status=${status}&project=${project}&pageSize=50`);
       assert.equal(r.status, 200);
+      assert.equal(r.body.page, 1, `synthetic ${status}/${project}: page echo`);
+      assert.equal(r.body.pageSize, 50, `synthetic ${status}/${project}: pageSize echo (50)`);
       assert.equal(r.body.total, expected.length, `synthetic ${status}/${project}: total=${r.body.total}, expected ${expected.length}`);
       assert.deepEqual(r.body.items.map((t) => t.id), expected.map((t) => t.id), `synthetic ${status}/${project}: ids`);
       assert.ok(r.body.items.every((t) => t.status === status && t.project === project));
@@ -399,6 +425,8 @@ test('NEW synthetic dataset: ordering and pagination boundaries', async () => {
 
   const full = await getSynth('/tasks?pageSize=50');
   assert.equal(full.status, 200);
+  assert.equal(full.body.page, 1);
+  assert.equal(full.body.pageSize, 50, 'pageSize echo (50)');
   assert.equal(full.body.total, 26);
   assert.deepEqual(
     full.body.items.map((t) => t.id),
@@ -413,6 +441,8 @@ test('NEW synthetic dataset: ordering and pagination boundaries', async () => {
   for (let page = 1; page <= 4; page++) {
     const r = await getSynth(`/tasks?status=todo&pageSize=3&page=${page}`);
     assert.equal(r.status, 200);
+    assert.equal(r.body.page, page, `status=todo page ${page}: page echo`);
+    assert.equal(r.body.pageSize, 3, `status=todo page ${page}: pageSize echo (3)`);
     assert.equal(r.body.total, 8, `status=todo page ${page}: total must stay 8`);
     const want = todo.slice((page - 1) * 3, page * 3).map((t) => t.id);
     assert.deepEqual(r.body.items.map((t) => t.id), want, `status=todo page ${page} ids`);
@@ -427,6 +457,8 @@ test('NEW synthetic dataset: ordering and pagination boundaries', async () => {
   for (let page = 1; page <= 5; page++) {
     const r = await getSynth(`/tasks?project=alpha&pageSize=2&page=${page}`);
     assert.equal(r.status, 200);
+    assert.equal(r.body.page, page, `project=alpha page ${page}: page echo`);
+    assert.equal(r.body.pageSize, 2, `project=alpha page ${page}: pageSize echo (2)`);
     assert.equal(r.body.total, 7, `project=alpha page ${page}: total must stay 7`);
     const want = alpha.slice((page - 1) * 2, page * 2).map((t) => t.id);
     assert.deepEqual(r.body.items.map((t) => t.id), want, `project=alpha page ${page} ids`);
@@ -437,6 +469,8 @@ test('NEW synthetic dataset: ordering and pagination boundaries', async () => {
   // out-of-range filtered page keeps the filtered total (blocked has 5 tasks on the synthetic dataset)
   const out = await getSynth('/tasks?status=blocked&page=99');
   assert.equal(out.status, 200);
+  assert.equal(out.body.page, 99, 'page echo (99)');
+  assert.equal(out.body.pageSize, 10, 'pageSize echo (default 10)');
   assert.deepEqual(out.body.items, []);
   assert.equal(out.body.total, 5, 'synthetic status=blocked total must be 5');
 });

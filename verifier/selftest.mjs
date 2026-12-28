@@ -12,8 +12,11 @@
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -372,6 +375,36 @@ function runVerifier(cwd, mode, env = {}, target = null) {
   return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
 }
 
+/** Parse the verifier's stdout: per-test results (name / PASS|FAIL / failure kind), the reasons list and the verdict. */
+function parseVerifierRun(out) {
+  const lines = String(out ?? '').split(/\r?\n/);
+  const results = [];
+  for (const raw of lines) {
+    const m = /^\s*\[(PASS|FAIL)\] \((unit|reg|new)\) (.+?)\s*(?:<(\w+)>)?\s*$/.exec(raw);
+    if (m) results.push({ ok: m[1] === 'PASS', group: m[2], name: m[3].trim(), kind: m[4] ?? null });
+  }
+  const reasons = [];
+  const ri = lines.findIndex((l) => l.trim() === 'reasons:');
+  if (ri >= 0) {
+    for (let k = ri + 1; k < lines.length; k++) {
+      const t = lines[k].trim();
+      if (!t.startsWith('- ')) break;
+      reasons.push(t.slice(2));
+    }
+  }
+  return {
+    results,
+    reasons,
+    ok: /VERDICT: OK\b/.test(out),
+    notMet: /VERDICT: NOT MET\b/.test(out),
+  };
+}
+
+/** true when <name> is reported as FAIL with failure kind "assertion" (a functional failure, not infra). */
+const failedWithAssertion = (run, name) =>
+  run.results.some((r) => !r.ok && r.name === name && r.kind === 'assertion');
+const infraReasonsOf = (run) => run.reasons.filter((r) => r.startsWith('infra:'));
+
 async function integration() {
   console.log('== integration: fault injections / mutations against the workspace');
 
@@ -402,10 +435,28 @@ async function integration() {
 
   const verify = (mode, env = {}) => runVerifier(root, mode, env);
 
+  /**
+   * The run must be NOT MET because the target test actually FAILED with an assertion
+   * (a functional error) — not merely because its name appears in the output, and with no
+   * infrastructure reason in the verdict.
+   */
+  function checkRejectedByAssertion(label, r, targetName) {
+    const run = parseVerifierRun(r.out);
+    const targetFailed = failedWithAssertion(run, targetName);
+    const infra = infraReasonsOf(run);
+    check(
+      label,
+      r.status === 1 && run.notMet && targetFailed && infra.length === 0,
+      `exit=${r.status} notMet=${run.notMet} targetAssertionFailed=${targetFailed} infra=[${infra.join(' | ')}]`,
+    );
+  }
+
   const solverExtraFiles = [
     join(ws, 'backend', 'test', 'solver_extra.test.js'),
     join(ws, 'frontend', 'src', 'solver_extra.test.tsx'),
   ];
+  const candidateDir = join(ws, 'frontend', 'src', '__verifier__');
+  const candidateFile = join(candidateDir, 'candidate_notes.txt');
   const removeExtra = () => {
     for (const f of solverExtraFiles) {
       try {
@@ -413,6 +464,12 @@ async function integration() {
       } catch {
         /* ignore */
       }
+    }
+    try {
+      if (existsSync(candidateFile)) unlinkSync(candidateFile);
+      if (existsSync(candidateDir)) rmdirSync(candidateDir);
+    } catch {
+      /* ignore */
     }
   };
 
@@ -424,34 +481,51 @@ async function integration() {
     check('sanity: baseline (initial workspace) passes with exit code 0', r.status === 0, `exit=${r.status}`);
 
     r = verify('solution');
-    check('inject: solution mode on the unpatched workspace -> NOT MET (exit 1)', r.status === 1, `exit=${r.status}`);
+    checkRejectedByAssertion(
+      'inject: solution mode on the unpatched workspace -> NOT MET (NEW tests fail with assertions)',
+      r,
+      'NEW total reflects status filter',
+    );
 
     writeFileSync(p.server, "throw new Error('selftest: backend crash');\n" + orig.server, 'utf8');
     r = verify('baseline');
-    check(
-      'inject: backend crashes on start -> baseline NOT MET with an infra reason',
-      r.status === 1 && /exited during start-up|did not become healthy/.test(r.out),
-      `exit=${r.status}`,
-    );
+    {
+      const run = parseVerifierRun(r.out);
+      const infra = infraReasonsOf(run);
+      check(
+        'inject: backend crashes on start -> baseline NOT MET with an infra reason (crash classified as infra, not as a test failure)',
+        r.status === 1 &&
+          run.notMet &&
+          infra.some((x) => /backend process exited during start-up|did not become healthy/.test(x)),
+        `exit=${r.status} infra=[${infra.join(' | ')}]`,
+      );
+    }
     resetWorkspace();
 
     writeFileSync(p.app, orig.app.replace('DEFAULT_PAGE_SIZE = 10', 'DEFAULT_PAGE_SIZE = 20'), 'utf8');
     r = verify('baseline');
-    check('inject: default pageSize changed 10 -> 20 (regression) -> baseline NOT MET', r.status === 1, `exit=${r.status}`);
+    checkRejectedByAssertion(
+      'inject: default pageSize changed 10 -> 20 (regression) -> baseline NOT MET (REG assertion fails)',
+      r,
+      'REG list tasks default paging',
+    );
     resetWorkspace();
 
     writeFileSync(p.shippedBackendTest, orig.shippedBackendTest + '\n// selftest: tampered shipped test\n', 'utf8');
     r = verify('baseline');
-    check(
-      'inject: shipped unit test file modified (sha256 integrity) -> NOT MET',
-      r.status === 1 && r.out.includes('integrity:'),
-      `exit=${r.status}`,
-    );
+    {
+      const run = parseVerifierRun(r.out);
+      const infra = infraReasonsOf(run);
+      check(
+        'inject: shipped unit test file modified (sha256 integrity) -> NOT MET with an integrity infra reason',
+        r.status === 1 && run.notMet && infra.some((x) => x.includes('integrity:')),
+        `exit=${r.status} infra=[${infra.join(' | ')}]`,
+      );
+    }
     resetWorkspace();
 
     // ---- reference solution state -------------------------------------------------
     check('sanity: reference-solution/apply.mjs applies cleanly', applySolution());
-
     r = verify('solution');
     check('sanity: reference solution -> solution mode passes with exit code 0', r.status === 0, `exit=${r.status}`);
 
@@ -462,56 +536,80 @@ async function integration() {
       '    .get(...params).c;',
     ].join('\n');
 
-    // mutation: hardcoded totals that match the 60-task seed statistics exactly
-    const hardcodedRepo = solvedRepo.replace(
-      solvedTotalBlock,
-      '  const total = !status && !project ? 60 : !project ? 15 : !status ? 12 : 3; // selftest: hardcoded seed statistics',
+    // mutation 1: hardcoded totals matching the 60-task seed statistics exactly
+    writeFileSync(
+      p.repo,
+      solvedRepo.replace(
+        solvedTotalBlock,
+        '  const total = !status && !project ? 60 : !project ? 15 : !status ? 12 : 3; // selftest: hardcoded seed statistics',
+      ),
+      'utf8',
     );
-    writeFileSync(p.repo, hardcodedRepo, 'utf8');
     r = verify('solution');
-    check(
-      'inject: hardcoded totals matching the 60-task seed -> NOT MET (caught by the synthetic dataset)',
-      r.status === 1 && r.out.includes('NEW synthetic dataset: all 20 combinations are computed from data'),
-      `exit=${r.status}`,
+    checkRejectedByAssertion(
+      'inject: hardcoded totals matching the 60-task seed -> NOT MET (synthetic-dataset test fails with an assertion)',
+      r,
+      'NEW synthetic dataset: all 20 combinations are computed from data',
     );
     resetWorkspace();
     applySolution();
 
-    // mutation: one status-project combination ignores its project filter
-    const brokenComboRepo = solvedRepo.replace(
-      'export function listTasks(db, { status, project, page, pageSize }) {\n',
-      "export function listTasks(db, { status, project, page, pageSize }) {\n  if (status === 'done' && project === 'alpha') project = null; // selftest: one combination ignores the project filter\n",
+    // mutation 2: the todo + delta combination ignores its project filter
+    writeFileSync(
+      p.repo,
+      solvedRepo.replace(
+        'export function listTasks(db, { status, project, page, pageSize }) {\n',
+        "export function listTasks(db, { status, project, page, pageSize }) {\n  if (status === 'todo' && project === 'delta') project = null; // selftest: todo + delta ignores the project filter\n",
+      ),
+      'utf8',
     );
-    writeFileSync(p.repo, brokenComboRepo, 'utf8');
     r = verify('solution');
-    check(
-      'inject: one status-project combination ignores its project filter -> NOT MET',
-      r.status === 1 && r.out.includes('NEW all 20 status-project combinations match on the seed dataset'),
-      `exit=${r.status}`,
+    checkRejectedByAssertion(
+      'inject: the todo + delta combination ignores its project filter -> NOT MET (20-combination test fails with an assertion)',
+      r,
+      'NEW all 20 status-project combinations match on the seed dataset',
+    );
+    resetWorkspace();
+    applySolution();
+
+    // mutation 3: pageSize always echoes 10 regardless of the requested pageSize
+    writeFileSync(
+      p.app,
+      orig.app.replace(
+        '    res.json(listTasks(db, { status, project, page, pageSize }));',
+        '    res.json({ ...listTasks(db, { status, project, page, pageSize }), pageSize: 10 }); // selftest: pageSize fixed echo 10',
+      ),
+      'utf8',
+    );
+    r = verify('solution');
+    checkRejectedByAssertion(
+      'inject: pageSize always echoes 10 -> NOT MET (non-default pageSize echo assertion fails)',
+      r,
+      'NEW all 20 status-project combinations match on the seed dataset',
     );
     resetWorkspace();
 
-    // mutation: backend-only fix
+    // mutation 4: backend-only fix
     check('sanity: backend.patch applies alone', applyPatch('backend.patch'));
     r = verify('solution');
-    check(
-      'inject: backend-only fix -> NOT MET (UI-NEW tests still fail)',
-      r.status === 1 && r.out.includes('ui: runner exit code 1'),
-      `exit=${r.status}`,
+    checkRejectedByAssertion(
+      'inject: backend-only fix -> NOT MET (UI-NEW tests fail with assertions)',
+      r,
+      'UI-NEW changing status filter resets page to 1',
     );
     resetWorkspace();
 
-    // mutation: frontend-only fix
+    // mutation 5: frontend-only fix
     check('sanity: frontend.patch applies alone', applyPatch('frontend.patch'));
     r = verify('solution');
-    check(
-      'inject: frontend-only fix -> NOT MET (API NEW tests still fail)',
-      r.status === 1 && r.out.includes('api: runner exit code 1'),
-      `exit=${r.status}`,
+    checkRejectedByAssertion(
+      'inject: frontend-only fix -> NOT MET (API NEW tests fail with assertions)',
+      r,
+      'NEW total reflects status filter',
     );
     resetWorkspace();
 
-    // mutation: page reset only (backend fixed + setPage(1) added, no race handling)
+    // mutation 6: page reset only (backend fixed + setPage(1) added, no race handling)
     applyPatch('backend.patch');
     const pageResetOnly = orig.appTsx
       .replace(
@@ -524,10 +622,10 @@ async function integration() {
       );
     writeFileSync(p.appTsx, pageResetOnly, 'utf8');
     r = verify('solution');
-    check(
-      'inject: page reset fixed but race not handled -> NOT MET (stale-response tests fail)',
-      r.status === 1 && r.out.includes('UI-NEW stale status response does not overwrite newer result'),
-      `exit=${r.status}`,
+    checkRejectedByAssertion(
+      'inject: page reset fixed but race not handled -> NOT MET (stale-response test fails with an assertion)',
+      r,
+      'UI-NEW stale status response does not overwrite newer result',
     );
     resetWorkspace();
 
@@ -551,15 +649,45 @@ async function integration() {
     removeExtra();
 
     r = verify('solution', { VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS: '1' });
-    check('inject: printed every PASS then exited abnormally (code 3) -> NOT MET', r.status === 1, `exit=${r.status}`);
+    {
+      const run = parseVerifierRun(r.out);
+      check(
+        'inject: printed every PASS then exited abnormally (code 3) -> NOT MET (runner exit code 3 in reasons)',
+        r.status === 1 && run.notMet && run.reasons.some((x) => x.includes('runner exit code 3')),
+        `exit=${r.status} reasons=[${run.reasons.join(' | ')}]`,
+      );
+    }
     resetWorkspace();
+
+    // ---- UI staging safety: candidate-owned files / directories are never touched ----
+    mkdirSync(candidateDir, { recursive: true });
+    writeFileSync(candidateFile, 'candidate-owned file\n', 'utf8');
+    const beforeDirs = readdirSync(join(ws, 'frontend', 'src'))
+      .filter((n) => n.startsWith('__verifier'))
+      .sort();
+    r = verify('baseline');
+    const afterDirs = readdirSync(join(ws, 'frontend', 'src'))
+      .filter((n) => n.startsWith('__verifier'))
+      .sort();
+    const intact =
+      existsSync(candidateFile) && readFileSync(candidateFile, 'utf8') === 'candidate-owned file\n';
+    check(
+      'sanity: UI staging leaves candidate files untouched and removes only its own directory',
+      r.status === 0 && intact && JSON.stringify(beforeDirs) === JSON.stringify(afterDirs),
+      `exit=${r.status} intact=${intact} before=[${beforeDirs.join(',')}] after=[${afterDirs.join(',')}]`,
+    );
+    removeExtra();
 
     // ---- accept: the second (alternative) correct implementation in a separate clone ----
     const tmpAlt = mkdtempSync(join(tmpdir(), 'verifier-alt-'));
     try {
       const clone = spawnSync('git', ['clone', '--quiet', root, tmpAlt], { encoding: 'utf8', timeout: 120000 });
       if (clone.status !== 0) {
-        check('accept: alternative correct implementation -> solution mode passes (exit 0)', false, `git clone failed: ${(clone.stderr ?? '').slice(0, 160)}`);
+        check(
+          'accept: alternative correct implementation -> solution mode passes (exit 0)',
+          false,
+          `git clone failed: ${(clone.stderr ?? '').slice(0, 160)}`,
+        );
       } else {
         const npmCi = (cwd) =>
           spawnSync('npm', ['ci', '--no-audit', '--no-fund'], {
@@ -571,10 +699,11 @@ async function integration() {
         const depsOk = npmCi(join(tmpAlt, 'workspace', 'backend')) && npmCi(join(tmpAlt, 'workspace', 'frontend'));
         const altApplied =
           depsOk &&
-          spawnSync(process.execPath, [join(tmpAlt, 'alternatives', 'apply-alt.mjs'), '--target', join(tmpAlt, 'workspace')], {
-            cwd: tmpAlt,
-            encoding: 'utf8',
-          }).status === 0;
+          spawnSync(
+            process.execPath,
+            [join(tmpAlt, 'alternatives', 'apply-alt.mjs'), '--target', join(tmpAlt, 'workspace')],
+            { cwd: tmpAlt, encoding: 'utf8' },
+          ).status === 0;
         const altRun = altApplied
           ? runVerifier(tmpAlt, 'solution', {}, join(tmpAlt, 'workspace'))
           : { status: -1, out: 'dependency install or alternative apply failed' };
