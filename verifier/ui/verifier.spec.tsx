@@ -401,3 +401,34 @@ it('UI-NEW stale project response does not overwrite newer result', async () => 
   expect(screen.queryByTestId('task-item-2')).toBeNull();
   expect(screen.getByTestId('task-item-5')).toBeTruthy();
 });
+
+it('UI-NEW stale request failing late does not show error state', async () => {
+  const { pending } = installControlledFetch();
+  render(<App />);
+  pending[0].resolve({ items: [makeTask(60)], total: 60, page: 1, pageSize: 10 });
+  await flush();
+
+  await changeSelect('status-filter', 'todo');
+  const staleCall = pending[pending.length - 1];
+  expect(parseUrl(staleCall.url).status).toBe('todo');
+
+  await changeSelect('status-filter', 'blocked');
+  // An implementation that aborts the previous request must not surface the abort as an error.
+  expect(screen.queryByTestId('error-state')).toBeNull();
+
+  const freshCall = pending[pending.length - 1];
+  expect(parseUrl(freshCall.url).status).toBe('blocked');
+  freshCall.resolve({ items: [makeTask(4)], total: 15, page: 1, pageSize: 10 });
+  await flush();
+  expect(screen.getByTestId('total-count').textContent).toBe('共 15 条');
+  expect(screen.getByTestId('task-item-4')).toBeTruthy();
+
+  // The older request fails late (network error) — it must not show an error nor touch the list.
+  staleCall.reject(new Error('simulated late network failure'));
+  await flush();
+
+  expect(screen.queryByTestId('error-state')).toBeNull();
+  expect(screen.getByTestId('total-count').textContent).toBe('共 15 条');
+  expect(screen.getByTestId('task-item-4')).toBeTruthy();
+  expect(screen.queryByTestId('task-item-1')).toBeNull();
+});

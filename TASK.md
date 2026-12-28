@@ -103,27 +103,40 @@
 
 1. 一道完整的「React + Node · 缺陷修复」题：任务说明、初始 workspace、参考解、verifier 齐全；
 2. 环境能独立启动并稳定复现（Node 20 LTS + `package-lock.json` 锁定依赖；SQLite 本地文件 + 固定种子；无外部服务/网络）；
-3. verifier 独立设计，覆盖功能与回归（API 15 项 + UI 9 项 + 既有单元测试 5 项 = **29 项**），含正确性检查与交互检查；
+3. verifier 独立设计，覆盖功能与回归（API 17 项 + UI 10 项 + 既有单元测试 5 项 = **32 项**），含正确性检查与交互检查；
 4. 不完整实现与规避测试不通过；不同正确实现均通过（verifier 只断言 HTTP 与 DOM 契约，不读内部实现）；
 5. 附来源与授权说明（`sources.md`、`LICENSE`，MIT）。
 
 ### verifier 的判定方式（摘要，详见 `verifier/README.md`）
 
+在**仓库根目录**依次执行（每行都可直接运行）：
+
 ```bash
-cd workspace/backend  && npm ci
-cd workspace/frontend && npm ci
+# 1) 依赖：后端、前端各自安装（版本由 package-lock.json 锁定）
+cd workspace/backend
+npm ci
+cd ../frontend
+npm ci
 cd ../..
 
-# 初始 workspace（应：REG 13/13 通过、NEW 0/11 断言失败、既有单元测试 5/5 通过）
+# 2) 初始 workspace：应 REG 13/13 通过、NEW 0/14 断言失败（全部是断言失败）、既有单元测试 5/5 通过，共 32 项
 node verifier/run.mjs --mode baseline --target workspace
 
-# 参考解（应：29/29 全部通过）
+# 3) 参考解：应 32/32 全部通过
 node reference-solution/apply.mjs --target workspace
 node verifier/run.mjs --mode solution --target workspace
-git checkout -- workspace && git clean -fd workspace   # 恢复初始状态
+
+# 4) 恢复初始状态
+git checkout -- workspace
+git clean -fd workspace
 ```
 
-**只有「29 项全部通过 + 测试进程退出码为 0 + 用例清单与 manifest 完全一致」才算通过**（fail-closed）。
+**只有「32 项全部通过 + 测试进程退出码为 0 + 用例清单与 manifest 完全一致」才算通过**（fail-closed）。
+
+> 验收说明（对解题者）：verifier 除了在 60 条固定种子上检查 **4×5=20 种 status×project 组合** 的 total / items / 完整 ID 集合 / 排序 / 分页边界外，
+> 还会启动第二个后端实例，使用 **verifier 自带的非均匀合成数据（26 条，各状态/项目数量不等、`createdAt` 与 id 顺序打乱且含并列）** 做同样的检查 ——
+> 任何“按固定统计数值写死”的实现都会被判失败；**既有单元测试文件**（`workspace/backend/test/api.test.js`、`workspace/frontend/src/App.test.tsx`）
+> 有 SHA256 完整性校验，**修改/删改它们直接判不通过**（新增自己的测试文件不受影响）。
 
 ## 5. 修改范围与禁止行为
 
@@ -145,14 +158,23 @@ git checkout -- workspace && git clean -fd workspace   # 恢复初始状态
 
 ## 6. 本地运行
 
+在**仓库根目录**依次执行（后端、前端各占一个终端窗口）：
+
 ```bash
-# 后端（默认 http://127.0.0.1:3000）
-cd workspace/backend && npm ci && npm start
+# 终端 A：后端（默认 http://127.0.0.1:3000）
+cd workspace/backend
+npm ci
+npm start
 
-# 前端（http://127.0.0.1:5173，/api 代理到 127.0.0.1:3000）
-cd workspace/frontend && npm ci && npm run dev
+# 终端 B：前端（http://127.0.0.1:5173，/api 代理到 127.0.0.1:3000）
+cd workspace/frontend
+npm ci
+npm run dev
 
-# 既有单元测试
-cd workspace/backend && npm test        # vitest：4 passed
-cd workspace/frontend && npm test       # vitest：2 passed
+# 终端 C（在仓库根目录）：既有单元测试
+cd workspace/backend
+npm test            # vitest：4 passed
+cd ../frontend
+npm test            # vitest：2 passed
+cd ../..
 ```

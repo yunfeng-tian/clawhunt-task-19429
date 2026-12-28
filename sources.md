@@ -6,7 +6,8 @@
 
 - `workspace/backend/src/**`、`workspace/frontend/src/**`：原创代码（Express + SQLite 的迷你任务看板后端；Vite + React 18 任务列表前端）；
 - `workspace/backend/src/db.js` 中的种子数据：**合成数据**（固定的 60 条虚构任务，标题/描述由固定词表拼接，4 个状态、5 个项目按固定规律循环），不含任何真实生产数据、真实用户数据、个人隐私、凭证或密钥；
-- `TASK.md`、`verifier/`、`reference-solution/`、`README.md`、`TRAJECTORY.md`、`sources.md`：原创文本与代码；
+- `TASK.md`、`verifier/`、`reference-solution/`、`alternatives/`（第二套正确实现，仅用于验证 verifier 兼容性，不写入 `workspace/`）、`README.md`、`TRAJECTORY.md`、`sources.md`：原创文本与代码；
+- `verifier/run.mjs` 生成的**合成数据**（26 条，内存/临时 SQLite 中构建，不写入 `workspace/`）：原创合成数据，无任何真实数据；
 - 没有引入任何需要授权的素材（图片、音频、视频、数据集、模型权重等）；本仓库不含任何图片/二进制资源。
 
 ## 2. 授权

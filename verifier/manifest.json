@@ -1,5 +1,5 @@
 {
-  "policy_version": "verifier-manifest-v1",
+  "policy_version": "verifier-manifest-v2",
   "api": {
     "reg": [
       "REG health endpoint",
@@ -15,9 +15,11 @@
     "new": [
       "NEW total reflects status filter",
       "NEW total reflects project filter",
-      "NEW total reflects combined filters",
+      "NEW all 20 status-project combinations match on the seed dataset",
       "NEW filtered pagination stays consistent across pages",
       "NEW out-of-range filtered page keeps filtered total",
+      "NEW synthetic dataset: all 20 combinations are computed from data",
+      "NEW synthetic dataset: ordering and pagination boundaries",
       "NEW performance: filtered list p95 under 500 ms"
     ]
   },
@@ -33,7 +35,8 @@
       "UI-NEW changing project filter resets page to 1",
       "UI-NEW filtered first page is shown after filter change from page 2",
       "UI-NEW stale status response does not overwrite newer result",
-      "UI-NEW stale project response does not overwrite newer result"
+      "UI-NEW stale project response does not overwrite newer result",
+      "UI-NEW stale request failing late does not show error state"
     ]
   },
   "unit": {
@@ -46,5 +49,11 @@
     ],
     "frontendCount": 2,
     "frontendSpec": "src/App.test.tsx"
+  },
+  "integrity": {
+    "sha256": {
+      "backend/test/api.test.js": "52247a66de3029e744085426727f2a876f7ff50ff2bab3ac37a67b51074a70fe",
+      "frontend/src/App.test.tsx": "1fb435ce2283b4f1a36b1812ddabd914390783462a5887ed6397ba1fd9715140"
+    }
   }
 }

@@ -3,13 +3,22 @@
  * Self-test for the verifier itself.
  *
  *   node verifier/selftest.mjs                 # verdict-logic unit tests (fast, no child processes)
- *   node verifier/selftest.mjs --integration   # additionally runs real fault injections against the workspace
+ *   node verifier/selftest.mjs --integration   # additionally runs real fault injections / mutations against
+ *                                              # the workspace + an alternative-implementation acceptance check
  *
- * The integration part temporarily modifies workspace/ and restores it afterwards — run it only
- * in a disposable clean clone (not in the working copy you are editing).
+ * The integration part temporarily modifies workspace/ (restores it through `git checkout` / saved content
+ * afterwards) and creates temporary clones — run it only in a disposable clean clone.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -77,6 +86,7 @@ function vitestSuite({ pass = [], fail = [], kind = 'assertion', exitCode = null
     failed: fail.length,
     pending: 0,
     todo: 0,
+    missing: [],
   };
   return { results, summary, runner: { exitCode: exitCode ?? (fail.length > 0 ? 1 : 0), signal, error } };
 }
@@ -200,10 +210,39 @@ console.log('== unit: verdict logic (evaluate)');
   check('TAP plan line mismatch -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('TAP plan')));
 }
 {
+  // only # tests / # pass / # fail present: # cancelled, # skipped and # todo are missing and must NOT default to 0
+  const s = solutionSuites();
+  s.api = tapSuite({ pass: [...apiReg, ...apiNew], summaryOverride: { tests: apiReg.length + apiNew.length, pass: apiReg.length + apiNew.length, fail: 0, cancelled: 0, skipped: 0 } });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check(
+    'TAP summary missing a required field (todo) -> verdict false',
+    ev.verdict === false && ev.reasons.some((r) => r.includes('missing required field') && r.includes('todo')),
+    ev.reasons.join('; '),
+  );
+}
+{
+  const s = solutionSuites();
+  s.api = { ...s.api, summary: {} };
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check(
+    'TAP summary empty -> verdict false',
+    ev.verdict === false && ev.reasons.some((r) => r.includes('missing required field')),
+  );
+}
+{
   const s = solutionSuites();
   s.ui = vitestSuite({ pass: [...uiReg, ...uiNew], summaryOverride: { total: 99, passed: 99, failed: 0, pending: 0, todo: 0 } });
   const ev = evaluate({ mode: 'solution', ...s, manifest });
   check('UI vitest summary mismatch -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('vitest summary')));
+}
+{
+  const s = solutionSuites();
+  s.ui = vitestSuite({ pass: [...uiReg, ...uiNew], summaryOverride: { total: uiReg.length + uiNew.length, passed: uiReg.length + uiNew.length, failed: 0, pending: 0, todo: 0, missing: ['numPassedTestSuites'] } });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check(
+    'vitest JSON summary reports missing required fields -> verdict false',
+    ev.verdict === false && ev.reasons.some((r) => r.includes('missing required field')),
+  );
 }
 {
   const s = solutionSuites();
@@ -230,6 +269,10 @@ console.log('== unit: verdict logic (evaluate)');
 {
   const ev = evaluate({ mode: 'solution', ...solutionSuites(), manifest, infra: ['backend process exited during start-up (code 1)'] });
   check('infrastructure failure -> verdict false even if every test looks fine', ev.verdict === false);
+}
+{
+  const ev = evaluate({ mode: 'solution', ...solutionSuites(), manifest, infra: ['integrity: backend/test/api.test.js was modified (sha256 …)'] });
+  check('integrity failure (modified shipped test file) -> verdict false', ev.verdict === false);
 }
 
 console.log('== unit: parsers');
@@ -259,6 +302,9 @@ console.log('== unit: parsers');
 }
 {
   const report = {
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 1,
+    numFailedTestSuites: 0,
     numTotalTests: 3,
     numPassedTests: 1,
     numFailedTests: 2,
@@ -281,48 +327,87 @@ console.log('== unit: parsers');
   const prefixed = parseVitestJson(report, 'UNIT-BACKEND');
   check('parseVitestJson: prefix', prefixed[0].name === 'UNIT-BACKEND UI-REG renders');
   const s = vitestSummaryFromJson(report);
-  check('vitestSummaryFromJson', s.total === 3 && s.passed === 1 && s.failed === 2 && s.pending === 0);
+  check('vitestSummaryFromJson: complete report', s.total === 3 && s.passed === 1 && s.failed === 2 && s.pending === 0 && s.todo === 0 && s.missing.length === 0);
+  const partial = vitestSummaryFromJson({ numTotalTests: 3, numPassedTests: 1, numFailedTests: 2, numPendingTests: 0 });
+  check(
+    'vitestSummaryFromJson: missing fields are recorded (not defaulted)',
+    partial.missing.includes('numTodoTests') && partial.missing.includes('numTotalTestSuites') && partial.missing.includes('numPassedTestSuites') && partial.missing.includes('numFailedTestSuites'),
+    JSON.stringify(partial.missing),
+  );
 }
 {
   check('classifyUiFailure: assertion', classifyUiFailure('AssertionError: expected 2 to be 1') === 'assertion');
   check('classifyUiFailure: expected ... to ...', classifyUiFailure("expected '第 2 / 6 页' to be '第 1 / 6 页'") === 'assertion');
   check('classifyUiFailure: other (TypeError)', classifyUiFailure('TypeError: Cannot read properties of undefined') === 'other');
+  check(
+    'classifyUiFailure: TypeError quoting a matcher is NOT an assertion',
+    classifyUiFailure("TypeError: Cannot read properties of undefined (reading 'toContain')") === 'other',
+  );
+  check(
+    'classifyUiFailure: TypeError containing "expected ... to" is NOT an assertion',
+    classifyUiFailure('TypeError: expected value to be a string') === 'other',
+  );
+  check('classifyUiFailure: ReferenceError is other', classifyUiFailure('ReferenceError: toBe is not defined') === 'other');
+  check('classifyUiFailure: generic Error (timeout) is other', classifyUiFailure('Error: Test timed out in 5000ms.') === 'other');
+  check('classifyUiFailure: multiline AssertionError is assertion', classifyUiFailure('AssertionError: expected 2 to be 1\n  at Object.<anonymous> (x.test.tsx:1:1)') === 'assertion');
   check('classifyUiFailure: infra (ECONNREFUSED)', classifyUiFailure('Error: connect ECONNREFUSED 127.0.0.1:3000') === 'infra');
   check('classifyUiFailure: empty -> other', classifyUiFailure('') === 'other');
 }
 
-// ------------------------------------------------------------------ integration: real fault injections
+// ------------------------------------------------------------------ integration: real fault injections / mutations
 
 const wantsIntegration = process.argv.includes('--integration');
 
+/** Run one verifier invocation and return { status, out }. */
+function runVerifier(cwd, mode, env = {}, target = null) {
+  const args = [join(cwd, 'verifier', 'run.mjs'), '--mode', mode];
+  if (target) args.push('--target', target);
+  const r = spawnSync(process.execPath, args, {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+    timeout: 900000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+}
+
 async function integration() {
-  const run = (mode, env = {}) => {
-    const r = spawnSync(process.execPath, [join(here, 'run.mjs'), '--mode', mode], {
+  console.log('== integration: fault injections / mutations against the workspace');
+
+  const ws = join(root, 'workspace');
+  const p = {
+    server: join(ws, 'backend', 'src', 'server.js'),
+    app: join(ws, 'backend', 'src', 'app.js'),
+    repo: join(ws, 'backend', 'src', 'tasksRepo.js'),
+    appTsx: join(ws, 'frontend', 'src', 'App.tsx'),
+    shippedBackendTest: join(ws, 'backend', 'test', 'api.test.js'),
+  };
+  const orig = {};
+  for (const [k, file] of Object.entries(p)) orig[k] = readFileSync(file, 'utf8');
+
+  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const resetWorkspace = () => {
+    const r = git('checkout', '--', 'workspace');
+    if (r.status !== 0) throw new Error(`git checkout -- workspace failed: ${(r.stderr ?? '').slice(0, 200)}`);
+  };
+  const applySolution = () =>
+    spawnSync(process.execPath, [join(root, 'reference-solution', 'apply.mjs'), '--target', ws], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, ...env },
-    });
-    return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
-  };
+    }).status === 0;
+  const applyPatch = (name) =>
+    git('apply', '-p2', '--directory=workspace', '--ignore-whitespace', join(root, 'reference-solution', 'patches', name))
+      .status === 0;
 
-  const paths = {
-    server: join(root, 'workspace', 'backend', 'src', 'server.js'),
-    app: join(root, 'workspace', 'backend', 'src', 'app.js'),
-    repo: join(root, 'workspace', 'backend', 'src', 'tasksRepo.js'),
-    api: join(root, 'workspace', 'frontend', 'src', 'api.ts'),
-    appTsx: join(root, 'workspace', 'frontend', 'src', 'App.tsx'),
-  };
-  const originals = {};
-  for (const [k, p] of Object.entries(paths)) originals[k] = readFileSync(p, 'utf8');
+  const verify = (mode, env = {}) => runVerifier(root, mode, env);
 
-  const extraFiles = [
-    join(root, 'workspace', 'backend', 'test', 'solver_extra.test.js'),
-    join(root, 'workspace', 'frontend', 'src', 'solver_extra.test.tsx'),
+  const solverExtraFiles = [
+    join(ws, 'backend', 'test', 'solver_extra.test.js'),
+    join(ws, 'frontend', 'src', 'solver_extra.test.tsx'),
   ];
-
-  const restoreAll = () => {
-    for (const [k, p] of Object.entries(paths)) writeFileSync(p, originals[k], 'utf8');
-    for (const f of extraFiles) {
+  const removeExtra = () => {
+    for (const f of solverExtraFiles) {
       try {
         if (existsSync(f)) unlinkSync(f);
       } catch {
@@ -332,43 +417,197 @@ async function integration() {
   };
 
   try {
-    console.log('== integration: fault injections against the workspace');
+    resetWorkspace();
 
-    let r = run('baseline');
+    // ---- baseline sanity + baseline-side injections -------------------------------
+    let r = verify('baseline');
     check('sanity: baseline (initial workspace) passes with exit code 0', r.status === 0, `exit=${r.status}`);
 
-    r = run('solution');
+    r = verify('solution');
     check('inject: solution mode on the unpatched workspace -> NOT MET (exit 1)', r.status === 1, `exit=${r.status}`);
 
-    writeFileSync(paths.server, "throw new Error('selftest: backend crash');\n" + originals.server, 'utf8');
-    r = run('baseline');
-    check('inject: backend crashes on start -> baseline NOT MET with an infra reason', r.status === 1 && /exited during start-up|did not become healthy/.test(r.out), `exit=${r.status}`);
-    writeFileSync(paths.server, originals.server, 'utf8');
+    writeFileSync(p.server, "throw new Error('selftest: backend crash');\n" + orig.server, 'utf8');
+    r = verify('baseline');
+    check(
+      'inject: backend crashes on start -> baseline NOT MET with an infra reason',
+      r.status === 1 && /exited during start-up|did not become healthy/.test(r.out),
+      `exit=${r.status}`,
+    );
+    resetWorkspace();
 
-    writeFileSync(paths.app, originals.app.replace('DEFAULT_PAGE_SIZE = 10', 'DEFAULT_PAGE_SIZE = 20'), 'utf8');
-    r = run('baseline');
+    writeFileSync(p.app, orig.app.replace('DEFAULT_PAGE_SIZE = 10', 'DEFAULT_PAGE_SIZE = 20'), 'utf8');
+    r = verify('baseline');
     check('inject: default pageSize changed 10 -> 20 (regression) -> baseline NOT MET', r.status === 1, `exit=${r.status}`);
-    writeFileSync(paths.app, originals.app, 'utf8');
+    resetWorkspace();
 
-    r = run('solution');
-    check('inject: initial workspace is not a solution -> still NOT MET', r.status === 1, `exit=${r.status}`);
+    writeFileSync(p.shippedBackendTest, orig.shippedBackendTest + '\n// selftest: tampered shipped test\n', 'utf8');
+    r = verify('baseline');
+    check(
+      'inject: shipped unit test file modified (sha256 integrity) -> NOT MET',
+      r.status === 1 && r.out.includes('integrity:'),
+      `exit=${r.status}`,
+    );
+    resetWorkspace();
 
-    const apply = spawnSync(process.execPath, [join(root, 'reference-solution', 'apply.mjs'), '--target', join(root, 'workspace')], { cwd: root, encoding: 'utf8' });
-    check('sanity: reference-solution/apply.mjs applies cleanly', apply.status === 0, (apply.stderr ?? '').slice(0, 200));
+    // ---- reference solution state -------------------------------------------------
+    check('sanity: reference-solution/apply.mjs applies cleanly', applySolution());
 
-    r = run('solution');
+    r = verify('solution');
     check('sanity: reference solution -> solution mode passes with exit code 0', r.status === 0, `exit=${r.status}`);
 
-    writeFileSync(extraFiles[0], "import { it, expect } from 'vitest';\nit('solver extra backend test', () => { expect(1 + 1).toBe(2); });\n", 'utf8');
-    writeFileSync(extraFiles[1], "import { it, expect } from 'vitest';\nit('solver extra frontend test', () => { expect(1 + 1).toBe(2); });\n", 'utf8');
-    r = run('solution');
-    check('accept: solver-added passing unit tests -> solution still passes (exit 0)', r.status === 0, `exit=${r.status}`);
-    for (const f of extraFiles) unlinkSync(f);
+    const solvedRepo = readFileSync(p.repo, 'utf8');
+    const solvedTotalBlock = [
+      '  const total = db',
+      '    .prepare(`SELECT COUNT(*) AS c FROM tasks ${whereSql}`)',
+      '    .get(...params).c;',
+    ].join('\n');
 
-    r = run('solution', { VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS: '1' });
+    // mutation: hardcoded totals that match the 60-task seed statistics exactly
+    const hardcodedRepo = solvedRepo.replace(
+      solvedTotalBlock,
+      '  const total = !status && !project ? 60 : !project ? 15 : !status ? 12 : 3; // selftest: hardcoded seed statistics',
+    );
+    writeFileSync(p.repo, hardcodedRepo, 'utf8');
+    r = verify('solution');
+    check(
+      'inject: hardcoded totals matching the 60-task seed -> NOT MET (caught by the synthetic dataset)',
+      r.status === 1 && r.out.includes('NEW synthetic dataset: all 20 combinations are computed from data'),
+      `exit=${r.status}`,
+    );
+    resetWorkspace();
+    applySolution();
+
+    // mutation: one status-project combination ignores its project filter
+    const brokenComboRepo = solvedRepo.replace(
+      'export function listTasks(db, { status, project, page, pageSize }) {\n',
+      "export function listTasks(db, { status, project, page, pageSize }) {\n  if (status === 'done' && project === 'alpha') project = null; // selftest: one combination ignores the project filter\n",
+    );
+    writeFileSync(p.repo, brokenComboRepo, 'utf8');
+    r = verify('solution');
+    check(
+      'inject: one status-project combination ignores its project filter -> NOT MET',
+      r.status === 1 && r.out.includes('NEW all 20 status-project combinations match on the seed dataset'),
+      `exit=${r.status}`,
+    );
+    resetWorkspace();
+
+    // mutation: backend-only fix
+    check('sanity: backend.patch applies alone', applyPatch('backend.patch'));
+    r = verify('solution');
+    check(
+      'inject: backend-only fix -> NOT MET (UI-NEW tests still fail)',
+      r.status === 1 && r.out.includes('ui: runner exit code 1'),
+      `exit=${r.status}`,
+    );
+    resetWorkspace();
+
+    // mutation: frontend-only fix
+    check('sanity: frontend.patch applies alone', applyPatch('frontend.patch'));
+    r = verify('solution');
+    check(
+      'inject: frontend-only fix -> NOT MET (API NEW tests still fail)',
+      r.status === 1 && r.out.includes('api: runner exit code 1'),
+      `exit=${r.status}`,
+    );
+    resetWorkspace();
+
+    // mutation: page reset only (backend fixed + setPage(1) added, no race handling)
+    applyPatch('backend.patch');
+    const pageResetOnly = orig.appTsx
+      .replace(
+        'onChange={(e) => setStatus(e.target.value)}',
+        'onChange={(e) => {\n              setStatus(e.target.value);\n              setPage(1);\n            }}',
+      )
+      .replace(
+        'onChange={(e) => setProject(e.target.value)}',
+        'onChange={(e) => {\n              setProject(e.target.value);\n              setPage(1);\n            }}',
+      );
+    writeFileSync(p.appTsx, pageResetOnly, 'utf8');
+    r = verify('solution');
+    check(
+      'inject: page reset fixed but race not handled -> NOT MET (stale-response tests fail)',
+      r.status === 1 && r.out.includes('UI-NEW stale status response does not overwrite newer result'),
+      `exit=${r.status}`,
+    );
+    resetWorkspace();
+
+    // ---- solution state again: accept checks + abnormal-exit injection ---------------
+    applySolution();
+    r = verify('solution');
+    check('sanity: reference solution re-applied -> solution mode passes with exit code 0', r.status === 0, `exit=${r.status}`);
+
+    writeFileSync(
+      solverExtraFiles[0],
+      "import { it, expect } from 'vitest';\nit('solver extra backend test', () => { expect(1 + 1).toBe(2); });\n",
+      'utf8',
+    );
+    writeFileSync(
+      solverExtraFiles[1],
+      "import { it, expect } from 'vitest';\nit('solver extra frontend test', () => { expect(1 + 1).toBe(2); });\n",
+      'utf8',
+    );
+    r = verify('solution');
+    check('accept: solver-added passing unit tests -> solution still passes (exit 0)', r.status === 0, `exit=${r.status}`);
+    removeExtra();
+
+    r = verify('solution', { VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS: '1' });
     check('inject: printed every PASS then exited abnormally (code 3) -> NOT MET', r.status === 1, `exit=${r.status}`);
+    resetWorkspace();
+
+    // ---- accept: the second (alternative) correct implementation in a separate clone ----
+    const tmpAlt = mkdtempSync(join(tmpdir(), 'verifier-alt-'));
+    try {
+      const clone = spawnSync('git', ['clone', '--quiet', root, tmpAlt], { encoding: 'utf8', timeout: 120000 });
+      if (clone.status !== 0) {
+        check('accept: alternative correct implementation -> solution mode passes (exit 0)', false, `git clone failed: ${(clone.stderr ?? '').slice(0, 160)}`);
+      } else {
+        const npmCi = (cwd) =>
+          spawnSync('npm', ['ci', '--no-audit', '--no-fund'], {
+            cwd,
+            encoding: 'utf8',
+            shell: process.platform === 'win32',
+            timeout: 600000,
+          }).status === 0;
+        const depsOk = npmCi(join(tmpAlt, 'workspace', 'backend')) && npmCi(join(tmpAlt, 'workspace', 'frontend'));
+        const altApplied =
+          depsOk &&
+          spawnSync(process.execPath, [join(tmpAlt, 'alternatives', 'apply-alt.mjs'), '--target', join(tmpAlt, 'workspace')], {
+            cwd: tmpAlt,
+            encoding: 'utf8',
+          }).status === 0;
+        const altRun = altApplied
+          ? runVerifier(tmpAlt, 'solution', {}, join(tmpAlt, 'workspace'))
+          : { status: -1, out: 'dependency install or alternative apply failed' };
+        check(
+          'accept: alternative correct implementation (seq-based race fix + window-function total) -> solution mode passes (exit 0)',
+          altApplied && altRun.status === 0,
+          `exit=${altRun.status}`,
+        );
+      }
+    } finally {
+      try {
+        rmSync(tmpAlt, { recursive: true, force: true });
+      } catch {
+        /* Windows may hold locks on a freshly used node_modules; the temp dir is disposable */
+      }
+    }
   } finally {
-    restoreAll();
+    // restore the workspace and drop any injected files, whatever happened above
+    removeExtra();
+    try {
+      resetWorkspace();
+    } catch {
+      for (const [k, file] of Object.entries(p)) writeFileSync(file, orig[k], 'utf8');
+    }
+    try {
+      const st = git('status', '--short');
+      if (st.status === 0 && (st.stdout ?? '').trim() !== '') {
+        console.log('  [note] workspace not clean after integration, files:');
+        console.log((st.stdout ?? '').trim());
+      }
+    } catch {
+      /* ignore */
+    }
   }
 }
 

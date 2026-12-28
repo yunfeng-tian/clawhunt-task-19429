@@ -77,6 +77,17 @@ export function parseTap(text) {
 }
 
 /**
+ * A real assertion failure starts with `AssertionError` (chai / vitest expect, node:assert).
+ * A runtime exception (TypeError, ReferenceError, ...) may QUOTE an expect matcher inside its
+ * message (e.g. "TypeError: Cannot read properties of undefined (reading 'toContain')") — such a
+ * message is NOT an assertion failure, so runtime-error lines are rejected before any `expected ... to`
+ * or matcher-name pattern is considered.
+ */
+const ASSERTION_LINE = /(^|\n)\s*AssertionError\b/;
+const RUNTIME_ERROR_LINE =
+  /(^|\n)\s*(TypeError|ReferenceError|RangeError|SyntaxError|URIError|EvalError|DOMException|Error)\b\s*[:\n]/;
+
+/**
  * Classify a test failure message:
  *   'assertion' - a real expect/assert failure (AssertionError, "expected ... to ...");
  *   'infra'     - connection-style error (backend unreachable, timeout ...);
@@ -86,9 +97,10 @@ export function classifyUiFailure(message) {
   const msg = String(message ?? '');
   if (!msg.trim()) return 'other';
   if (/ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|EAI_AGAIN|fetch failed|socket hang up/i.test(msg)) return 'infra';
-  if (/AssertionError/.test(msg)) return 'assertion';
-  if (/\bexpected\b[\s\S]*\bto\b/i.test(msg)) return 'assertion';
-  if (/\btoBe[A-Z]\w*\b|\btoEqual\b|\btoContain\b|\btoMatch\b/.test(msg)) return 'assertion';
+  if (ASSERTION_LINE.test(msg)) return 'assertion';
+  if (RUNTIME_ERROR_LINE.test(msg)) return 'other';
+  if (/\bexpected\b[\s\S]{0,300}?\bto\b/i.test(msg)) return 'assertion';
+  if (/\btoBe[A-Z]\w*\b|\btoEqual\w*\b|\btoContain\b|\btoMatch\w*\b|\btoHave\w*\b/.test(msg)) return 'assertion';
   return 'other';
 }
 
@@ -116,16 +128,33 @@ export function parseVitestJson(report, prefix = '') {
   return results;
 }
 
-/** Summary counters from a vitest JSON reporter report. */
+/**
+ * Summary counters from a vitest JSON reporter report.
+ *
+ * Every required numeric field must be present and a number — a missing field is recorded in
+ * `missing` (the verdict logic rejects the run) instead of silently defaulting to 0.
+ */
+const VITEST_SUMMARY_FIELDS = {
+  total: 'numTotalTests',
+  passed: 'numPassedTests',
+  failed: 'numFailedTests',
+  pending: 'numPendingTests',
+  todo: 'numTodoTests',
+};
+const VITEST_SUITE_FIELDS = ['numTotalTestSuites', 'numPassedTestSuites', 'numFailedTestSuites'];
+
 export function vitestSummaryFromJson(report) {
   if (!report || typeof report !== 'object') return null;
-  const total = report.numTotalTests;
-  const passed = report.numPassedTests;
-  const failed = report.numFailedTests ?? 0;
-  const pending = report.numPendingTests ?? 0;
-  const todo = report.numTodoTests ?? 0;
-  if (typeof total !== 'number') return null;
-  return { total, passed: passed ?? 0, failed, pending, todo };
+  const out = { missing: [] };
+  for (const [key, jsonKey] of Object.entries(VITEST_SUMMARY_FIELDS)) {
+    const v = report[jsonKey];
+    if (typeof v !== 'number' || Number.isNaN(v)) out.missing.push(jsonKey);
+    else out[key] = v;
+  }
+  for (const jsonKey of VITEST_SUITE_FIELDS) {
+    if (typeof report[jsonKey] !== 'number' || Number.isNaN(report[jsonKey])) out.missing.push(jsonKey);
+  }
+  return out;
 }
 
 /**
@@ -188,8 +217,10 @@ export function evaluate({ mode, api, ui, unit, manifest, infra = [], skippedPar
     checkRunner('api', api);
 
     const s = api.summary;
-    if (!s || s.tests === undefined) {
-      reasons.push('api: TAP summary (# tests / # pass / # fail) missing');
+    const TAP_FIELDS = ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'];
+    const missingTap = s ? TAP_FIELDS.filter((k) => typeof s[k] !== 'number') : TAP_FIELDS;
+    if (!s || missingTap.length > 0) {
+      reasons.push(`api: TAP summary is missing required field(s): ${missingTap.join(', ')}`);
     } else {
       const okCount = api.results.filter((r) => r.ok).length;
       const badCount = api.results.length - okCount;
@@ -218,6 +249,8 @@ export function evaluate({ mode, api, ui, unit, manifest, infra = [], skippedPar
     const expectedTotal = manifest.ui.reg.length + manifest.ui.new.length;
     if (!vs || typeof vs.total !== 'number') {
       reasons.push('ui: vitest JSON summary missing');
+    } else if (Array.isArray(vs.missing) && vs.missing.length > 0) {
+      reasons.push(`ui: vitest JSON summary is missing required field(s): ${vs.missing.join(', ')}`);
     } else {
       const uiPass = ui.results.filter((r) => r.ok).length;
       const uiFail = ui.results.length - uiPass;

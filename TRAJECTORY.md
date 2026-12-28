@@ -20,19 +20,46 @@
 
 > 解题轨迹字段建议（用于数据采集）：`repro_steps`（复现步骤）、`root_cause`（根因）、`files_touched`（改动文件）、`fix_summary`（修复摘要）、`verify_command` + `verify_output`（验证命令与真实输出）、`attempts`（尝试次数/失败路径）。
 
-## 2. 多轮反馈模板（3 轮）
+## 2. 外部审查与整改记录
 
-### 第 1 轮反馈（审阅意见 → 处理 → 证据）
+### 第 1 轮外部审查（R1）
 
 | 项 | 内容 |
 |---|---|
-| 反馈编号 | R1-1 |
-| 审阅意见 | （待填：审阅人对缺陷定位/修复方案的疑问或要求） |
-| 处理说明 | （待填） |
-| 改动文件 | （待填） |
-| 验证证据 | （待填：命令 + 原始输出 / 截图说明） |
+| 审查基线 | `77a7ee50596197a0fa2c811d593317e1476a396f` |
+| 审查结论 | 题目选型、技术架构、参考解方向**原则通过**；Verifier 存在实质性漏检问题，**暂不正式交付** |
+| 审查意见（P0 业务正确性） | ① API 组合筛选测试扩充到全部 4×5=20 种组合；② 同时验证 total、items 数量、完整 ID 集合、排序、筛选条件、分页边界；③ 增加 verifier 专用非均匀合成数据场景，防止按固定统计数值硬编码通过；④ 保留初始 workspace 的 60 条固定种子与原有缺陷，不改变原题范围；⑤ 增加真实集成变异测试（硬编码 total；某一组合筛选未正确实现；仅修复后端；仅修复前端；仅修复页码重置但未处理竞态）—— 所有不完整/错误实现必须在 solution/submission 模式被拒绝 |
+| 审查意见（P1 判定可靠性） | ① TAP 汇总字段缺失仍可能通过；② TypeError 等运行异常被宽泛 matcher 正则误判为 assertion；③ 严格核验 Vitest JSON 必需汇总字段；④ 既有测试文件 SHA256 完整性检查（同时允许新增合法独立测试文件）；⑤ API fetch、测试子进程、后台服务启动的合理超时与清理；⑥ 补充旧请求延迟失败、取消后不得出现 error-state 或覆盖新结果的测试；⑦ 不得通过放宽断言或降低验收标准使测试通过 |
+| 其他要求 | 在独立临时 workspace 构建第二种正确实现（后端不同统计方法、前端请求序号校验）并证明两种正确实现都通过；在 Node v20.20.2 / npm 10.8.2 干净 clone 复现全部 9 步（含真实浏览器前后端联动）；修正 TASK.md/README.md 不可执行命令；更新 VERIFICATION.md / REVIEW_CHECKLIST.md / verifier/README.md / TRAJECTORY.md；准备平台第一版交付正文；检查来源、授权、隐私与匿名访问性 |
 
-### 第 2 轮反馈
+#### R1 整改内容 → 对应证据
+
+| 意见 | 整改 | 证据（文件 / 验证） |
+|---|---|---|
+| P0-1 / P0-2 20 种组合 + 全字段断言 | `verifier/api.test.mjs` 新增 `NEW all 20 status-project combinations match on the seed dataset`（种子库）与 `NEW synthetic dataset: all 20 combinations are computed from data`（合成库）：每种组合断言 total、items 数量、完整有序 ID 集合、排序、筛选条件、`pageSize=2/3` 分页边界与越界空页 | `verifier/README.md` 用例 12/15/16；`VERIFICATION.md` 第 3/5 节（NEW 0/14 → 14/14） |
+| P0-3 非均匀合成数据 | `verifier/run.mjs` 新增 `SYNTH_MATRIX` / `syntheticTasks()` / `buildSyntheticDb()`：26 条、id 101..126，状态/项目计数 0..3 不等，`createdAt` 打乱且有并列（覆盖 id DESC tiebreak）；`run.mjs` 启动第二个后端（`BASE_URL_SYNTH`），workspace 种子不动 | `verifier/run.mjs`；`verifier/README.md` §「非均匀合成数据」；`VERIFICATION.md` 第 3/5 节 |
+| P0-4 保留 60 条种子与缺陷 | `workspace/` 的 `db.js` / `tasksRepo.js` / `App.tsx` / `api.ts` 基线内容零改动；`manifest.integrity.sha256` 保护两个既有测试文件 | `git diff` 基线提交 `f6b167b` 以来 `workspace/` 无改动；`REVIEW_CHECKLIST.md` 0.3 哈希核对 |
+| P0-5 变异测试 | `verifier/selftest.mjs --integration` 新增：硬编码 total（精确匹配种子统计）、单个组合忽略 project、仅后端、仅前端、只修页码不修竞态 —— 均在 solution 模式判 NOT MET | `VERIFICATION.md` 第 7 节；`verifier/README.md` 第 8–12 项 |
+| P1-1 TAP 汇总字段缺失 | `verifier/lib.mjs` `evaluate()` 要求 6 个字段（tests/pass/fail/cancelled/skipped/todo）全部为数字，缺一即判 NOT MET | 新增单测 `TAP summary missing a required field (todo) -> verdict false`、`TAP summary empty -> verdict false` |
+| P1-2 TypeError 误判 | `classifyUiFailure()` 先识别运行时错误行（TypeError/ReferenceError/RangeError/SyntaxError/URIError/EvalError/DOMException/Error），再识别 AssertionError 与 expect 文本 | 新增单测 `TypeError quoting a matcher is NOT an assertion`、`TypeError containing "expected ... to" is NOT an assertion`、`ReferenceError is other`、`Error (timeout) is other` |
+| P1-3 Vitest JSON 汇总 | `vitestSummaryFromJson()` 逐字段校验并输出 `missing`；`evaluate()` 与 `runUnitSuite` 对缺失字段判 NOT MET | 单测 `vitestSummaryFromJson: missing fields are recorded (not defaulted)`、`vitest JSON summary reports missing required fields -> verdict false` |
+| P1-4 SHA256 完整性 | `verifier/manifest.json` → `integrity.sha256`（`backend/test/api.test.js`、`frontend/src/App.test.tsx`）；`run.mjs` `checkIntegrity()` 不符即 `infra` 原因；新增测试文件仍允许 | `--integration` 第 5 项 `shipped unit test file modified (sha256 integrity) -> NOT MET` |
+| P1-5 超时与清理 | `run()` 默认 300s 超时（API 套件 240s、UI 套件 300s、单元测试 300s）；后端等待 60s 上限；`stopServer()` SIGTERM→3s→SIGKILL；临时目录清理；`api.test.mjs` 请求 `AbortSignal.timeout(15000)` | `verifier/run.mjs`、`verifier/api.test.mjs`；`VERIFICATION.md` 第 3/5 节输出 |
+| P1-6 迟到失败 / abort 不出错 | 新增 `UI-NEW stale request failing late does not show error state`：旧请求延迟 reject 后不得出现 `error-state`、总数与列表不变；切换瞬间的 abort 也不得展示为错误 | `verifier/ui/verifier.spec.tsx` 第 10 条；`VERIFICATION.md` 第 3/5 节 |
+| P1-7 不放宽断言 | 原有断言与阈值未放宽（p95 500ms、组合期望等均同前或更严格） | 见 `verifier/api.test.mjs`、`verifier/ui/verifier.spec.tsx` |
+| 第二种正确实现 | `alternatives/`（`apply-alt.mjs` + `files/`）：后端窗口函数 `COUNT(*) OVER ()` 统计 total；前端 `requestSeq` 请求序号丢弃过期响应/错误（`api.ts` 不改）；不写入 workspace | `--integration` 第 16 项；`VERIFICATION.md` 第 8 节 |
+| 完整环境复现 | 干净 clone 按 9 步复现（含参考解状态 `vite build` 与**真实浏览器**：Express + Vite + headless Edge/Chrome 导出渲染后 DOM） | `VERIFICATION.md` 第 1–10 节 |
+| 交付证据收口 | 修正 `TASK.md`/`README.md` 中不可执行命令；更新 `verifier/README.md`、`REVIEW_CHECKLIST.md`、`VERIFICATION.md`；五项验收标准证据（`README.md`「验收标准对照」）；匿名访问性检查；平台第一版交付正文草稿（`deliveries/_platform_records_19429/delivery_text_v1_draft.md`，**未提交平台**） | `VERIFICATION.md` 第 11 节；交付正文草稿 |
+
+#### R1 整改后的验证结果（干净 clone，Node v20.20.2 / npm 10.8.2）
+
+- baseline：`REG 13/13 | NEW 0/14（全 <assertion>）| UNIT 5/5 | total 32`，`runners: api=1 ui=1`，退出码 0；
+- solution（参考解）：`32/32`，`runners: api=0 ui=0`，退出码 0；
+- 第二套正确实现（`alternatives/`）：`32/32`，`runners: api=0 ui=0`，退出码 0；
+- `selftest.mjs`：42 条判定逻辑单测全 OK；`selftest.mjs --integration`：42 条单测 + 16 项注入/变异/替代实现验收全 OK（含 5 项新增变异全部 NOT MET）；
+- 真实浏览器联动：headless 浏览器渲染 Vite 页面（经 `/api` 代理到 Express）输出 `共 60 条`、`第 1 / 6 页`、`task-item-60`、`导出报表 #60`（见 `VERIFICATION.md` 第 6 节）。
+
+### 第 2 轮反馈（待填）
 
 | 项 | 内容 |
 |---|---|
@@ -42,7 +69,7 @@
 | 改动文件 | （待填） |
 | 验证证据 | （待填） |
 
-### 第 3 轮反馈
+### 第 3 轮反馈（待填）
 
 | 项 | 内容 |
 |---|---|
