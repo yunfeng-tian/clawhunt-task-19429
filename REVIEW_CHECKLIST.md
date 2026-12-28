@@ -52,7 +52,7 @@ node verifier/run.mjs --mode solution --target workspace    # 参考解
 |---|---|---|---|---|
 | 2.1 | 入参校验（400 / 404） | `REG invalid queries return 400`、`REG unknown task returns 404` | 覆盖：未知 status/project；`page=0/-1/abc/1.5`；`pageSize=0/51/abc`；`pageSize=50` 合法；`/tasks/999999` → 404；`/tasks/abc` → 400；空串筛选值视为未提供 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 2.2 | `total` 随筛选重算 | `NEW total reflects status filter` / `…project filter` / `…all 20 combinations` | 状态 15、项目 12、任意组合 3（种子）；期望值由测试内按无筛选列表现算，不写死 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 2.3 | 筛选分页一致性与越界页 | `NEW filtered pagination stays consistent across pages`、`NEW out-of-range filtered page keeps filtered total`、`NEW synthetic dataset: ordering and pagination boundaries` | 逐页 `total` 恒定；ID 无重复、并集 = 期望集合；越界页 `items: []` 且 `total` 仍为筛选后总数；`pageSize` 变化不影响 `total` | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 2.3 | 筛选分页一致性与越界页；`page`/`pageSize` 回显 | `NEW filtered pagination stays consistent across pages`、`NEW out-of-range filtered page keeps filtered total`、`NEW synthetic dataset: ordering and pagination boundaries`、`REG pagination walks all tasks without duplicates` | 逐页 `total` 恒定；ID 无重复、并集 = 期望集合；越界页 `items: []` 且 `total` 仍为筛选后总数；**`page` / `pageSize` 回显与请求参数一致**（覆盖 `pageSize=50/7/3/2`、`page=2/99` 等非默认与越界参数） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 2.4 | 页码重置（缺陷 1 前端） | `UI-NEW changing status filter resets page to 1`、`UI-NEW changing project filter resets page to 1`、`UI-NEW filtered first page is shown after filter change from page 2` | 第 2 页切筛选 → 最后一次请求 `page=1`；假服务器下显示筛选结果第 1 页（`第 1 / 2 页`、`共 15 条`、含 `task-item-60`、不含 `task-item-20`） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 2.5 | 竞态（缺陷 2 前端） | `UI-NEW stale status response does not overwrite newer result`、`…stale project response…`、`UI-NEW stale request failing late does not show error state` | 旧响应后到被忽略；**旧请求延迟失败也不得显示 `error-state`、不得覆盖新结果**；切换瞬间的 `abort` 也不能表现为错误 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 2.6 | 防写死（受控数据 + 合成库） | 阅读 `verifier/ui/verifier.spec.tsx` 的 `installControlledFetch` / `installAutoFetch` 与 `verifier/api.test.mjs` 的 `allTasks()`；`verifier/run.mjs` 合成库 | UI 用 mock/假服务器数据；API 用「无筛选列表现算 + 非均匀合成库」；硬编码统计无法通过 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
@@ -62,14 +62,16 @@ node verifier/run.mjs --mode solution --target workspace    # 参考解
 | 编号 | 复核内容 | 如何复核 | 期望 | 结论（待填） |
 |---|---|---|---|---|
 | 3.1 | 缺用例 / 多出 / 重复 / 改名 / skip | `node verifier/selftest.mjs`（42 条判定逻辑单测） | 全部判 NOT MET，并打印具体原因 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.2 | 启动 / 解析失败 | 单测 `infrastructure failure …`；`--integration` 的 `backend crashes on start`、`pageSize 10 -> 20` | 进入 `infra` 原因并判 NOT MET | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.3 | **硬编码 total（精确匹配 60 条种子）** | `selftest.mjs --integration` 第 8 项 | solution NOT MET（由合成库用例抓到） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.4 | **某一组合筛选未正确实现** | `--integration` 第 9 项（`done/alpha` 忽略 project） | solution NOT MET（由 20 种组合用例抓到） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.5 | **仅修复后端 / 仅修复前端** | `--integration` 第 11、13 项 | 两者均 solution NOT MET（分别由 UI-NEW / API NEW 抓到） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.6 | **只修页码重置、未处理竞态** | `--integration` 第 14 项 | solution NOT MET（竞态用例失败） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.7 | 既有测试文件被改动 | `--integration` 第 5 项；或手工改 `workspace/backend/test/api.test.js` 后跑 baseline | NOT MET，原因含 `integrity:`；复核后 `git checkout -- workspace` | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.8 | `--skip-api` / `--skip-ui` 的部分运行 | `node verifier/run.mjs --mode baseline --skip-ui` | 输出 `PARTIAL`，JSON `partial=true`、`verdict=false`，退出码 3 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 3.9 | 提示（不是结论） | 该节为 verifier 自带自检 + 交付方实测结果，需要复核人**亲自运行**后再确认 | — | — |
+| 3.2 | 启动 / 解析失败 | 单测 `infrastructure failure …`；`--integration` 的 `backend crashes on start`（`/api/health` 回归改由 3.2 之外的 REG health 断言判定） | 进入 `infra` 原因并判 NOT MET | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.3 | **硬编码 total（精确匹配 60 条种子）** | `selftest.mjs --integration` 第 8 项 | solution NOT MET；目标用例以 `<assertion>` 失败且无 `infra:` 原因（由合成库用例抓到） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.4 | **某一组合筛选未正确实现（R1 实际漏检的 todo + delta）** | `--integration` 第 9 项（`status === 'todo' && project === 'delta'` 时忽略 project） | solution NOT MET；目标用例（20 种组合）以 `<assertion>` 失败且无 `infra:` 原因 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.5 | **仅修复后端 / 仅修复前端** | `--integration` 第 12、14 项 | 两者均 solution NOT MET（目标用例以 `<assertion>` 失败，无 `infra:` 原因） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.6 | **只修页码重置、未处理竞态** | `--integration` 第 15 项 | solution NOT MET（竞态目标用例以 `<assertion>` 失败） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.7 | 既有测试文件被改动 | `--integration` 第 5 项；或手工改 `workspace/backend/test/api.test.js` 后跑 baseline | NOT MET，原因含 `integrity:`（infra 原因）；复核后 `git checkout -- workspace` | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.8 | **pageSize 固定回显 10** | `--integration` 第 10 项 | solution NOT MET（`pageSize=50`/`2` 等非默认回显断言失败） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.9 | **UI 暂存目录不覆盖、不删除候选文件/目录** | `--integration` 第 19 项（候选 `src/__verifier__/candidate_notes.txt` 运行前后原样）；阅读 `verifier/run.mjs` 的 `runUiSuite()` | 候选文件保留、无残留 `src/__verifier_*` 暂存目录；暂存路径冲突直接报错判 NOT MET | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.10 | `--skip-api` / `--skip-ui` 的部分运行 | `node verifier/run.mjs --mode baseline --skip-ui` | 输出 `PARTIAL`，JSON `partial=true`、`verdict=false`，退出码 3 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 3.11 | 提示（不是结论） | 该节为 verifier 自带自检 + 交付方实测结果，需要复核人**亲自运行**后再确认 | — | — |
 
 ## 4. 测试规避和运行异常的识别
 
@@ -88,7 +90,7 @@ node verifier/run.mjs --mode solution --target workspace    # 参考解
 |---|---|---|---|---|
 | 5.1 | 只走 HTTP 与 DOM 契约 | 阅读 `verifier/api.test.mjs`（仅 `fetch`）与 `verifier/ui/verifier.spec.tsx`（仅 `data-testid` + mock 的 `fetch`） | 不 import 被测源码（UI 只 import `App` 入口）、不查表结构、不断言内部函数名 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 5.2 | 允许解题者新增单元测试 | `--integration` 的 `accept: solver-added passing unit tests …`；单测 `solver-added passing unit test -> still verdict true` | 新增后端/前端合法单元测试后 `--mode solution` 仍退出码 0；新增测试失败/被跳过 → NOT MET | ☐ 通过 ☐ 存疑 ☐ 不通过 |
-| 5.3 | **第二套正确实现整体通过** | `--integration` 第 18 项；或按 `alternatives/README.md` 在临时 clone 里 `node alternatives/apply-alt.mjs --target workspace` 后 `--mode solution` | 32/32 通过、退出码 0（后端窗口函数 total；前端请求序号竞态处理，`api.ts` 不动） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
+| 5.3 | **第二套正确实现整体通过** | `--integration` 第 20 项；或按 `alternatives/README.md` 在临时 clone 里 `node alternatives/apply-alt.mjs --target workspace` 后 `--mode solution` | 32/32 通过、退出码 0（后端窗口函数 total；前端请求序号竞态处理，`api.ts` 不动） | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 5.4 | 竞态修复方式不唯一 | 阅读 `verifier/ui/verifier.spec.tsx` 的 `installControlledFetch`（响应 `AbortSignal` 与 `settle` 保护） | `AbortController` 或请求序号（丢弃过期响应/过期错误）两种写法都能通过 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 5.5 | 页码重置方式不唯一 | 阅读 `UI-NEW changing status filter resets page to 1`（取「最后一次请求」断言 page=1） | 在 `onChange` 里重置（一次请求）或在 effect 里重置（可能两次请求）都通过 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 | 5.6 | 后端统计实现自由 | `NEW total …` 用例；`alternatives/files/backend_tasksRepo.js` | SQL 补 `WHERE` 后 `COUNT(*)`、窗口函数 `COUNT(*) OVER ()`、子查询等只要 HTTP 契约一致都通过 | ☐ 通过 ☐ 存疑 ☐ 不通过 |
@@ -103,6 +105,11 @@ node verifier/run.mjs --mode solution --target workspace    # 参考解
 | 6.4 | 真实浏览器前后端联动 | `VERIFICATION.md` 第 6 节的命令（启动 Express + Vite，headless Edge/Chrome 导出渲染后的 DOM） | 页面由真实浏览器渲染出 `共 60 条`、`第 1 / 6 页`、`task-item-60`、`导出报表 #60`；Vite 代理 `/api/tasks` 返回后端 JSON | ☐ 通过 ☐ 存疑 ☐ 不通过 |
 
 ---
+
+## 人工复核步骤与记录
+
+最小人工复核步骤（负责人亲自执行）、待填复核记录表与【B】Agent 自动化浏览器记录见根目录 **`MANUAL_REVIEW.md`**。
+当前该表全部为「未执行 / 未填写」——未实际完成的项目不提前填写通过结论。
 
 ## 复核结论记录（当前：待负责人实际复核后填写）
 
@@ -120,5 +127,5 @@ node verifier/run.mjs --mode solution --target workspace    # 参考解
 
 ## 参考：本次交付方实测记录（非人工复核结论）
 
-- `VERIFICATION.md`：在一次性干净 clone（Node v20.20.2 / npm 10.8.2）中执行的完整命令、原始输出与退出码：`npm ci` → 既有单测 4/4、2/2 → `--mode baseline` 退出码 0（REG 13/13、NEW 0/14 全 `<assertion>`、UNIT 5/5，`runners: api=1 ui=1`）→ `apply.mjs` → `--mode solution` 退出码 0（32/32，`runners: api=0 ui=0`，`[PERF]` 行）→ 参考解状态下前端构建 → 真实浏览器（Express + Vite + headless 浏览器）联动验证 → `selftest.mjs`（42 条判定逻辑单测）→ `selftest.mjs --integration`（42 条单测 + 18 项故障注入/变异测试 + 替代实现验收全 `[OK]`）→ 第二套正确实现（`alternatives/`）32/32 通过 → 恢复初始 workspace，`git status` 干净。
+- `VERIFICATION.md`：在一次性干净 clone（Node v20.20.2 / npm 10.8.2）中执行的完整命令、原始输出与退出码：`npm ci` → 既有单测 4/4、2/2 → `--mode baseline` 退出码 0（REG 13/13、NEW 0/14 全 `<assertion>`、UNIT 5/5，`runners: api=1 ui=1`）→ `apply.mjs` → `--mode solution` 退出码 0（32/32，`runners: api=0 ui=0`，`[PERF]` 行）→ 参考解状态下前端构建 → 真实浏览器（Express + Vite + headless 浏览器）联动验证 → `selftest.mjs`（42 条判定逻辑单测）→ `selftest.mjs --integration`（42 条单测 + 20 项故障注入/变异测试 + 替代实现验收全 `[OK]`）→ 第二套正确实现（`alternatives/`）32/32 通过 → 恢复初始 workspace，`git status` 干净。
 - 这些是**交付方的自动化实测**，不等于人工复核结论；人工复核结论请填写在上方表格。

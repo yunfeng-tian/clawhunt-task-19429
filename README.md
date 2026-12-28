@@ -12,7 +12,8 @@
 ├── README.md                  本文件（题包总览 + 复现命令）
 ├── VERIFICATION.md            真实运行记录（干净 clone 上的命令、退出码、原始输出、环境版本）
 ├── REVIEW_CHECKLIST.md        工程师复核清单（供项目负责人实际复核 verifier；结论区待复核人填写）
-├── TRAJECTORY.md              解题轨迹示例 + 多轮反馈（3 轮）模板 + 外部审查（R1）整改记录
+├── MANUAL_REVIEW.md           人工复核：最小步骤（负责人亲自执行）+ 待填记录表 + Agent 自动化浏览器记录
+├── TRAJECTORY.md              解题轨迹示例 + 多轮反馈（3 轮）模板 + 外部审查（R1/R2/R3）整改记录
 ├── sources.md                 来源与授权说明（原创声明、依赖许可证清单）
 ├── LICENSE                    MIT
 ├── workspace/                 初始 workspace（解题起点，含两处可稳定复现的缺陷）
@@ -33,7 +34,7 @@
     ├── run.mjs                编排器（fail-closed：用例清单 + 子进程退出码/信号/超时 + TAP 计划与汇总 + vitest JSON 汇总 + 完整性校验 + 双后端 + 清理）
     ├── api.test.mjs           API 套件（17 条：9 REG + 8 NEW，node:test，仅 fetch；种子库 + 合成库）
     ├── ui/verifier.spec.tsx   UI 套件（10 条：4 UI-REG + 6 UI-NEW，vitest + jsdom + @testing-library/react）
-    ├── selftest.mjs           verifier 自检（42 条判定逻辑单测 + 18 项真实故障注入/变异测试 + 替代实现验收）
+    ├── selftest.mjs           verifier 自检（42 条判定逻辑单测 + 20 项真实故障注入/变异测试 + 替代实现验收）
     └── package.json
 ```
 
@@ -93,7 +94,7 @@ node verifier/run.mjs --mode solution --target workspace
 git checkout -- workspace
 git clean -fd workspace
 
-# verifier 自检（42 条判定逻辑单测；--integration 追加 18 项真实故障注入/变异测试 + 替代实现验收，请在干净 clone 中运行）
+# verifier 自检（42 条判定逻辑单测；--integration 追加 20 项真实故障注入/变异测试 + 替代实现验收，请在干净 clone 中运行）
 node verifier/selftest.mjs
 node verifier/selftest.mjs --integration
 ```
@@ -108,7 +109,7 @@ node verifier/selftest.mjs --integration
 | `--mode solution`（参考解） | 17/17 通过 | 10/10 通过 | 5/5 通过 | 0 | VERDICT: OK（32/32；`runners: api=0 ui=0`） |
 | 第二套正确实现（`alternatives/`，临时 clone） | 17/17 通过 | 10/10 通过 | 5/5 通过 | 0 | VERDICT: OK（32/32；`runners: api=0 ui=0`） |
 | `selftest.mjs`（单测） | 42 条判定逻辑单测 | — | — | 0 | selftest: ALL OK (unit only) |
-| `selftest.mjs --integration` | 42 条单测 + 18 项故障注入/变异 + 替代实现验收 | — | — | 0 | selftest: ALL OK (unit + integration) |
+| `selftest.mjs --integration` | 42 条单测 + 20 项故障注入/变异 + 替代实现验收 | — | — | 0 | selftest: ALL OK (unit + integration) |
 
 ## 验收标准对照
 

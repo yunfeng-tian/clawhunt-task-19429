@@ -6,12 +6,12 @@
   - **种子库**（`BASE_URL`）：workspace 的 60 条固定种子（新库自动建表播种）；
   - **合成库**（`BASE_URL_SYNTH`）：**verifier 自带的非均匀合成数据**（26 条，id 101..126；4 个状态 / 5 个项目的数量从 0 到 3 不等；`createdAt` 与 id 顺序打乱且含并列）——
     用来抓「按 60 条种子的固定统计数值硬编码」的实现，同时真正检验 `createdAt DESC, id DESC` 排序契约（种子库里 `createdAt` 与 id 单调同序，单靠种子测不出 tiebreak）。
-- **UI 套件**（`ui/verifier.spec.tsx`，vitest + jsdom + `@testing-library/react`）：把 spec 复制到 `workspace/frontend/src/__verifier__/` 后运行，只通过 DOM（`data-testid`）与 mock 的 `fetch` 驱动组件，不访问组件内部状态（10 条：4 UI-REG + 6 UI-NEW）；
+- **UI 套件**（`ui/verifier.spec.tsx`，vitest + jsdom + `@testing-library/react`）：把 spec 复制到**每次运行独占的暂存目录** `workspace/frontend/src/__verifier_<pid>-<ts>-<rand>__/` 后运行（不覆盖、不递归删除候选工作区任何既有文件/目录；路径冲突直接报错判 NOT MET），只通过 DOM（`data-testid`）与 mock 的 `fetch` 驱动组件，不访问组件内部状态（10 条：4 UI-REG + 6 UI-NEW）；
 - **既有单元测试**（`workspace/backend` 4 条 + `workspace/frontend` 2 条，聚合为 5 项检查）：独立运行、独立验收，不算作新功能用例，但必须全部通过；
   **两个既有测试文件有 SHA256 完整性校验**（`manifest.json` → `integrity.sha256`），被修改/删除直接判 NOT MET；解题者**新增**的独立测试文件不受限制（且必须通过）；
 - **编排器**（`run.mjs` + `lib.mjs`）：完整性校验 → 既有单元测试 → 启动两个后端（随机端口 + 全新临时 SQLite）→ 跑 API 套件（TAP）→ 把 UI 套件复制到前端目录跑 vitest（JSON 报告）→ 按 `manifest.json` 校验用例完整性、子进程结果（退出码/信号/超时）与汇总 → 汇总判定 → 清理（停止后端、删除临时文件）；
 - **清单**（`manifest.json`）：全部检查项的名称与分组：API 17（9 REG + 8 NEW）+ UI 10（4 UI-REG + 6 UI-NEW）+ 既有单元测试 5 = **32 项**；
-- **自检**（`selftest.mjs`）：判定逻辑单测（**42 条**）+ 真实故障注入/变异测试与替代实现验收（**18 项**，`--integration`）。
+- **自检**（`selftest.mjs`）：判定逻辑单测（**42 条**）+ 真实故障注入/变异测试与替代实现验收（**20 项**，`--integration`）。
 
 ## 前置
 
@@ -38,7 +38,7 @@ node verifier/run.mjs --mode baseline --skip-api              # 只跑 UI 套件
 
 # verifier 自检（判定逻辑单测 + 故障注入/变异 + 替代实现验收）
 node verifier/selftest.mjs                 # 42 条单测（快）
-node verifier/selftest.mjs --integration   # 追加 18 项（约 8–15 分钟，需在干净 clone 中运行）
+node verifier/selftest.mjs --integration   # 追加 20 项（约 8–15 分钟，需在干净 clone 中运行）
 ```
 
 > `run.mjs` 自己管理两个后端实例（种子库 + 合成库）：不需要手工设置 `BASE_URL` / `BASE_URL_SYNTH`。
@@ -78,7 +78,7 @@ node verifier/selftest.mjs --integration   # 追加 18 项（约 8–15 分钟�
    NEW / UI-NEW 必须以 `assertion` 失败；`infra` 与 `other` 都判 NOT MET；
 9. 任何启动/解析失败都会进入 `infra` 原因列表并直接判定 NOT MET（不会因为「没跑到的用例都算过」而放行）；
 10. `--skip-api` / `--skip-ui` 下结果恒为 PARTIAL（`verdict=false`，退出码 3）；
-11. **超时与清理**：单条 API 请求 15s 超时（`AbortSignal.timeout`）；每个子进程有超时（单元测试 / UI 套件 300s、API 套件 240s）；后端启动等待 60s；结束后向后端发 SIGTERM、3s 后 SIGKILL，并删除临时数据库目录（Windows 偶发文件锁时忽略清理错误）。
+11. **超时与清理**：单条 API 请求 15s 超时（`AbortSignal.timeout`）；每个子进程有超时（单元测试 / UI 套件 300s、API 套件 240s）；后端启动等待 60s；结束后向后端发 SIGTERM、3s 后 SIGKILL，并删除临时数据库目录（Windows 偶发文件锁时忽略清理错误）。UI 暂存目录为本次运行独占创建（`mkdirSync(..., {recursive:false})`），结束时只删除本次复制的 `verifier.spec.tsx` 与该空目录（非递归 `rmdirSync`）；若暂存路径已存在则报 `UI suite staging path conflict` 并判 NOT MET（**不覆盖、不递归删除候选目录**）。
 
 ### 结果输出
 
@@ -159,30 +159,34 @@ runners: api=0 ui=0
 - **不降低正确性**：只修 `total` 不修前端 → 6 条 UI-NEW 失败；只修前端不修 `total` → 8 条 NEW 失败；不修竞态 → 3 条竞态/迟到失败用例失败；只修状态筛选不修项目筛选 → 对应用例失败；**硬编码按 60 条种子统计的 total** → 合成库用例失败；**某一个组合筛选漏改** → 20 组合理用例失败；写死响应的实现无法通过「受控 fetch / 假服务器 / 合成库」的数据校验。
 - **进程结果与清单三重校验**：打印了 PASS 但进程异常退出、超时、缺用例、多用例、用例跳过、TAP/vitest 汇总字段缺失或数字对不上，一律 NOT MET。
 
-## verifier 自身的故障注入与变异测试（`selftest.mjs --integration`，18 项）
+## verifier 自身的故障注入与变异测试（`selftest.mjs --integration`，20 项）
 
 在干净 clone 上对真实 workspace 做注入/变异，并要求 verifier 给出正确判定（★ 为 R1 外部审查后新增）：
 
-| # | 项 | 期望 |
+| # | 项 | 期望（判据） |
 |---:|---|---|
 | 1 | `sanity` 初始 workspace `--mode baseline` | 退出码 0 |
-| 2 | `inject` 初始 workspace 上跑 `--mode solution` | 退出码 1（未修复不被放行） |
-| 3 | `inject` 后端启动即崩溃（`server.js` 注入 `throw`） | baseline NOT MET，原因属基础设施异常 |
-| 4 | `inject` 默认 `pageSize` 10 → 20（破坏回归） | baseline NOT MET |
-| 5 ★ | `inject` 修改既有测试文件（追加一行注释 → SHA256 不符） | baseline NOT MET（原因含 `integrity:`） |
+| 2 | `inject` 初始 workspace 上跑 `--mode solution` | NOT MET；目标用例 `NEW total reflects status filter` 以 `<assertion>` 失败，无 `infra:` 原因 |
+| 3 | `inject` 后端启动即崩溃（`server.js` 注入 `throw`） | NOT MET；reasons 含 `infra:` 启动失败原因（基础设施类） |
+| 4 | `inject` `/api/health` 返回 `status: "down"`（回归） | NOT MET；目标用例 `REG health endpoint` 以 `<assertion>` 失败，无 `infra:` 原因 |
+| 5 ★ | `inject` 修改既有测试文件（追加一行注释 → SHA256 不符） | NOT MET；reasons 含 `infra: integrity:` 原因 |
 | 6 | `sanity` `reference-solution/apply.mjs` 干净应用 | 成功 |
 | 7 | `sanity` 参考解 → `--mode solution` | 退出码 0 |
-| 8 ★ | `inject` **硬编码 total**（精确匹配 60 条种子的 60/15/12/3 统计，只在合成库上暴露） | solution NOT MET，失败项为合成库用例 |
-| 9 ★ | `inject` **某一个组合筛选漏改**（`status=done&project=alpha` 忽略 project） | solution NOT MET，失败项为「20 种组合」用例 |
-| 10 | `sanity` `backend.patch` 单独可应用 | `git apply` 成功 |
-| 11 ★ | `inject` **仅修复后端**（只打 `backend.patch`） | solution NOT MET（UI-NEW 仍失败） |
-| 12 | `sanity` `frontend.patch` 单独可应用 | `git apply` 成功 |
-| 13 ★ | `inject` **仅修复前端**（只打 `frontend.patch`） | solution NOT MET（API NEW 仍失败） |
-| 14 ★ | `inject` **只修页码重置、未处理竞态**（后端补丁 + 两个 `onChange` 加 `setPage(1)`） | solution NOT MET（竞态用例失败） |
-| 15 | `sanity` 重新应用参考解 | 退出码 0 |
-| 16 | `accept` 解题者新增通过的单元测试（后端 + 前端） | solution 仍退出码 0 |
-| 17 | `inject` 全部 PASS 后测试进程异常退出（`VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS=1`，退出码 3） | NOT MET |
-| 18 ★ | `accept` **第二套正确实现**（临时 clone 中：窗口函数 total + 请求序号竞态处理） | solution 退出码 0 |
+| 8 ★ | `inject` **硬编码 total**（精确匹配 60 条种子的 60/15/12/3 统计，只在合成库上暴露） | NOT MET；目标用例 `NEW synthetic dataset: all 20 combinations…` 以 `<assertion>` 失败 |
+| 9 ★ | `inject` **`todo + delta` 组合忽略 project**（R1 实际漏检场景） | NOT MET；目标用例 `NEW all 20 status-project combinations…` 以 `<assertion>` 失败 |
+| 10 ★ | `inject` **pageSize 固定回显 10**（响应 `pageSize: 10`） | NOT MET；目标用例 `NEW all 20 status-project combinations…` 以 `<assertion>` 失败（`pageSize=50`/`2` 回显断言） |
+| 11 | `sanity` `backend.patch` 单独可应用 | `git apply` 成功 |
+| 12 ★ | `inject` **仅修复后端**（只打 `backend.patch`） | NOT MET；目标用例 `UI-NEW changing status filter resets page to 1` 以 `<assertion>` 失败 |
+| 13 | `sanity` `frontend.patch` 单独可应用 | `git apply` 成功 |
+| 14 ★ | `inject` **仅修复前端**（只打 `frontend.patch`） | NOT MET；目标用例 `NEW total reflects status filter` 以 `<assertion>` 失败 |
+| 15 ★ | `inject` **只修页码重置、未处理竞态**（后端补丁 + 两个 `onChange` 加 `setPage(1)`） | NOT MET；目标用例 `UI-NEW stale status response does not overwrite newer result` 以 `<assertion>` 失败 |
+| 16 | `sanity` 重新应用参考解 | 退出码 0 |
+| 17 | `accept` 解题者新增通过的单元测试（后端 + 前端） | solution 仍退出码 0 |
+| 18 | `inject` 全部 PASS 后测试进程异常退出（`VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS=1`） | NOT MET；**进程级**原因（runner exit code + 清单不符），且没有任何 `<assertion>` 失败 |
+| 19 ★ | `sanity` **UI 暂存目录安全性**：候选 `src/__verifier__/candidate_notes.txt` 运行前后原样，无残留 `src/__verifier_*` 暂存目录 | baseline 仍退出码 0，候选文件保留，前后目录一致 |
+| 20 ★ | `accept` **第二套正确实现**（临时 clone 中：窗口函数 total + 请求序号竞态处理） | solution 退出码 0 |
+
+> 判据实现（`selftest.mjs`）：`parseVerifierRun()` 解析 `[PASS]/[FAIL] (group) name <kind>` 与 `reasons:` 列表；功能性变异用 `failedWithAssertion(run, name)` 要求**目标用例实际以 `<assertion>` 失败**且 `infra:` 原因为空；基础设施类注入反过来要求 `infra:` 原因存在 —— 功能性错误与基础设施错误分开判定。
 
 另有 **42 条判定逻辑单测**（无外部进程）：缺用例 / 重复 / 多出未知用例 / TAP 汇总数字不符 / **TAP 汇总字段缺失** / 计划行不符 / **vitest JSON 汇总字段缺失** / 全 PASS 但 UI 退出码 1 / 被信号终止 / UI 汇总不符 / 既有单测缺失 / 解题者新增单测通过或失败 / baseline 的 NEW 意外通过或以 `infra`、`other` 失败 / runner 退出码 0 / `--skip-*` 的 partial / infra 原因 / **完整性原因** / **`TypeError` 引用 matcher 名或含 `expected … to …` 不被误判为 assertion** 等。
 
