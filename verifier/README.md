@@ -11,7 +11,7 @@
   **两个既有测试文件有 SHA256 完整性校验**（`manifest.json` → `integrity.sha256`），被修改/删除直接判 NOT MET；解题者**新增**的独立测试文件不受限制（且必须通过）；
 - **编排器**（`run.mjs` + `lib.mjs`）：完整性校验 → 既有单元测试 → 启动两个后端（随机端口 + 全新临时 SQLite）→ 跑 API 套件（TAP）→ 把 UI 套件复制到前端目录跑 vitest（JSON 报告）→ 按 `manifest.json` 校验用例完整性、子进程结果（退出码/信号/超时）与汇总 → 汇总判定 → 清理（停止后端、删除临时文件）；
 - **清单**（`manifest.json`）：全部检查项的名称与分组：API 17（9 REG + 8 NEW）+ UI 10（4 UI-REG + 6 UI-NEW）+ 既有单元测试 5 = **32 项**；
-- **自检**（`selftest.mjs`）：判定逻辑单测（**42 条**）+ 真实故障注入/变异测试与替代实现验收（**16 项**，`--integration`）。
+- **自检**（`selftest.mjs`）：判定逻辑单测（**42 条**）+ 真实故障注入/变异测试与替代实现验收（**18 项**，`--integration`）。
 
 ## 前置
 
@@ -38,7 +38,7 @@ node verifier/run.mjs --mode baseline --skip-api              # 只跑 UI 套件
 
 # verifier 自检（判定逻辑单测 + 故障注入/变异 + 替代实现验收）
 node verifier/selftest.mjs                 # 42 条单测（快）
-node verifier/selftest.mjs --integration   # 追加 16 项（约 8–15 分钟，需在干净 clone 中运行）
+node verifier/selftest.mjs --integration   # 追加 18 项（约 8–15 分钟，需在干净 clone 中运行）
 ```
 
 > `run.mjs` 自己管理两个后端实例（种子库 + 合成库）：不需要手工设置 `BASE_URL` / `BASE_URL_SYNTH`。
@@ -159,7 +159,7 @@ runners: api=0 ui=0
 - **不降低正确性**：只修 `total` 不修前端 → 6 条 UI-NEW 失败；只修前端不修 `total` → 8 条 NEW 失败；不修竞态 → 3 条竞态/迟到失败用例失败；只修状态筛选不修项目筛选 → 对应用例失败；**硬编码按 60 条种子统计的 total** → 合成库用例失败；**某一个组合筛选漏改** → 20 组合理用例失败；写死响应的实现无法通过「受控 fetch / 假服务器 / 合成库」的数据校验。
 - **进程结果与清单三重校验**：打印了 PASS 但进程异常退出、超时、缺用例、多用例、用例跳过、TAP/vitest 汇总字段缺失或数字对不上，一律 NOT MET。
 
-## verifier 自身的故障注入与变异测试（`selftest.mjs --integration`，16 项）
+## verifier 自身的故障注入与变异测试（`selftest.mjs --integration`，18 项）
 
 在干净 clone 上对真实 workspace 做注入/变异，并要求 verifier 给出正确判定（★ 为 R1 外部审查后新增）：
 
@@ -174,13 +174,15 @@ runners: api=0 ui=0
 | 7 | `sanity` 参考解 → `--mode solution` | 退出码 0 |
 | 8 ★ | `inject` **硬编码 total**（精确匹配 60 条种子的 60/15/12/3 统计，只在合成库上暴露） | solution NOT MET，失败项为合成库用例 |
 | 9 ★ | `inject` **某一个组合筛选漏改**（`status=done&project=alpha` 忽略 project） | solution NOT MET，失败项为「20 种组合」用例 |
-| 10 ★ | `inject` **仅修复后端**（只打 `backend.patch`） | solution NOT MET（UI-NEW 仍失败） |
-| 11 ★ | `inject` **仅修复前端**（只打 `frontend.patch`） | solution NOT MET（API NEW 仍失败） |
-| 12 ★ | `inject` **只修页码重置、未处理竞态**（后端补丁 + 两个 `onChange` 加 `setPage(1)`） | solution NOT MET（竞态用例失败） |
-| 13 | `sanity` 重新应用参考解 | 退出码 0 |
-| 14 | `accept` 解题者新增通过的单元测试（后端 + 前端） | solution 仍退出码 0 |
-| 15 | `inject` 全部 PASS 后测试进程异常退出（`VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS=1`，退出码 3） | NOT MET |
-| 16 ★ | `accept` **第二套正确实现**（临时 clone 中：窗口函数 total + 请求序号竞态处理） | solution 退出码 0 |
+| 10 | `sanity` `backend.patch` 单独可应用 | `git apply` 成功 |
+| 11 ★ | `inject` **仅修复后端**（只打 `backend.patch`） | solution NOT MET（UI-NEW 仍失败） |
+| 12 | `sanity` `frontend.patch` 单独可应用 | `git apply` 成功 |
+| 13 ★ | `inject` **仅修复前端**（只打 `frontend.patch`） | solution NOT MET（API NEW 仍失败） |
+| 14 ★ | `inject` **只修页码重置、未处理竞态**（后端补丁 + 两个 `onChange` 加 `setPage(1)`） | solution NOT MET（竞态用例失败） |
+| 15 | `sanity` 重新应用参考解 | 退出码 0 |
+| 16 | `accept` 解题者新增通过的单元测试（后端 + 前端） | solution 仍退出码 0 |
+| 17 | `inject` 全部 PASS 后测试进程异常退出（`VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS=1`，退出码 3） | NOT MET |
+| 18 ★ | `accept` **第二套正确实现**（临时 clone 中：窗口函数 total + 请求序号竞态处理） | solution 退出码 0 |
 
 另有 **42 条判定逻辑单测**（无外部进程）：缺用例 / 重复 / 多出未知用例 / TAP 汇总数字不符 / **TAP 汇总字段缺失** / 计划行不符 / **vitest JSON 汇总字段缺失** / 全 PASS 但 UI 退出码 1 / 被信号终止 / UI 汇总不符 / 既有单测缺失 / 解题者新增单测通过或失败 / baseline 的 NEW 意外通过或以 `infra`、`other` 失败 / runner 退出码 0 / `--skip-*` 的 partial / infra 原因 / **完整性原因** / **`TypeError` 引用 matcher 名或含 `expected … to …` 不被误判为 assertion** 等。
 

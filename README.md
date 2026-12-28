@@ -33,7 +33,7 @@
     ├── run.mjs                编排器（fail-closed：用例清单 + 子进程退出码/信号/超时 + TAP 计划与汇总 + vitest JSON 汇总 + 完整性校验 + 双后端 + 清理）
     ├── api.test.mjs           API 套件（17 条：9 REG + 8 NEW，node:test，仅 fetch；种子库 + 合成库）
     ├── ui/verifier.spec.tsx   UI 套件（10 条：4 UI-REG + 6 UI-NEW，vitest + jsdom + @testing-library/react）
-    ├── selftest.mjs           verifier 自检（42 条判定逻辑单测 + 16 项真实故障注入/变异测试 + 替代实现验收）
+    ├── selftest.mjs           verifier 自检（42 条判定逻辑单测 + 18 项真实故障注入/变异测试 + 替代实现验收）
     └── package.json
 ```
 
@@ -93,7 +93,7 @@ node verifier/run.mjs --mode solution --target workspace
 git checkout -- workspace
 git clean -fd workspace
 
-# verifier 自检（42 条判定逻辑单测；--integration 追加 16 项真实故障注入/变异测试 + 替代实现验收，请在干净 clone 中运行）
+# verifier 自检（42 条判定逻辑单测；--integration 追加 18 项真实故障注入/变异测试 + 替代实现验收，请在干净 clone 中运行）
 node verifier/selftest.mjs
 node verifier/selftest.mjs --integration
 ```
@@ -108,7 +108,7 @@ node verifier/selftest.mjs --integration
 | `--mode solution`（参考解） | 17/17 通过 | 10/10 通过 | 5/5 通过 | 0 | VERDICT: OK（32/32；`runners: api=0 ui=0`） |
 | 第二套正确实现（`alternatives/`，临时 clone） | 17/17 通过 | 10/10 通过 | 5/5 通过 | 0 | VERDICT: OK（32/32；`runners: api=0 ui=0`） |
 | `selftest.mjs`（单测） | 42 条判定逻辑单测 | — | — | 0 | selftest: ALL OK (unit only) |
-| `selftest.mjs --integration` | 42 条单测 + 16 项故障注入/变异 + 替代实现验收 | — | — | 0 | selftest: ALL OK (unit + integration) |
+| `selftest.mjs --integration` | 42 条单测 + 18 项故障注入/变异 + 替代实现验收 | — | — | 0 | selftest: ALL OK (unit + integration) |
 
 ## 验收标准对照
 
