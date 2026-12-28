@@ -1,0 +1,50 @@
+{
+  "policy_version": "verifier-manifest-v1",
+  "api": {
+    "reg": [
+      "REG health endpoint",
+      "REG list tasks default paging",
+      "REG pagination walks all tasks without duplicates",
+      "REG filter by status returns only matching items",
+      "REG filter by project returns only matching items",
+      "REG filter by status and project combined",
+      "REG invalid queries return 400",
+      "REG unknown task returns 404",
+      "REG out-of-range page returns empty items"
+    ],
+    "new": [
+      "NEW total reflects status filter",
+      "NEW total reflects project filter",
+      "NEW total reflects combined filters",
+      "NEW filtered pagination stays consistent across pages",
+      "NEW out-of-range filtered page keeps filtered total",
+      "NEW performance: filtered list p95 under 500 ms"
+    ]
+  },
+  "ui": {
+    "reg": [
+      "UI-REG renders first page tasks and paginator info",
+      "UI-REG status filter requests filtered page 1 with status param",
+      "UI-REG project filter requests filtered page 1 with project param",
+      "UI-REG next and prev buttons move between pages"
+    ],
+    "new": [
+      "UI-NEW changing status filter resets page to 1",
+      "UI-NEW changing project filter resets page to 1",
+      "UI-NEW filtered first page is shown after filter change from page 2",
+      "UI-NEW stale status response does not overwrite newer result",
+      "UI-NEW stale project response does not overwrite newer result"
+    ]
+  },
+  "unit": {
+    "tests": [
+      "UNIT-BACKEND seeds 60 tasks deterministically",
+      "UNIT-BACKEND lists the first page with default paging and fields",
+      "UNIT-BACKEND filters items by status and project",
+      "UNIT-BACKEND rejects invalid query parameters and unknown task",
+      "UNIT-FRONTEND existing unit tests"
+    ],
+    "frontendCount": 2,
+    "frontendSpec": "src/App.test.tsx"
+  }
+}

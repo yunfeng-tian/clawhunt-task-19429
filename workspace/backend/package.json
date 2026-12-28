@@ -1,0 +1,23 @@
+{
+  "name": "task-board-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mini task board backend (Express + SQLite) — initial workspace for the bug-fix task",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.10.0",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "supertest": "^7.1.0",
+    "vitest": "^2.1.9"
+  }
+}
