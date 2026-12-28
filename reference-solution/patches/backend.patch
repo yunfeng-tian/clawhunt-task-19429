@@ -1,0 +1,15 @@
+diff --git a/workspace/backend/src/tasksRepo.js b/workspace/backend/src/tasksRepo.js
+index bc1e4ee..34b5d31 100644
+--- a/workspace/backend/src/tasksRepo.js
++++ b/workspace/backend/src/tasksRepo.js
+@@ -31,7 +31,9 @@ export function listTasks(db, { status, project, page, pageSize }) {
+     )
+     .all(...params, pageSize, offset);
+ 
+-  const total = db.prepare('SELECT COUNT(*) AS c FROM tasks').get().c;
++  const total = db
++    .prepare(`SELECT COUNT(*) AS c FROM tasks ${whereSql}`)
++    .get(...params).c;
+ 
+   return { items, total, page, pageSize };
+ }

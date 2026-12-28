@@ -1,0 +1,61 @@
+diff --git a/workspace/frontend/src/App.tsx b/workspace/frontend/src/App.tsx
+index d270ed4..431d87e 100644
+--- a/workspace/frontend/src/App.tsx
++++ b/workspace/frontend/src/App.tsx
+@@ -31,10 +31,15 @@ export default function App() {
+   const [error, setError] = useState<string | null>(null);
+ 
+   useEffect(() => {
++    const controller = new AbortController();
+     setError(null);
+-    fetchTasks({ status, project, page, pageSize: PAGE_SIZE })
++    fetchTasks({ status, project, page, pageSize: PAGE_SIZE }, controller.signal)
+       .then((res) => setData(res))
+-      .catch((err: unknown) => setError(String(err)));
++      .catch((err: unknown) => {
++        if (controller.signal.aborted) return; // 旧的请求被取消，忽略
++        setError(String(err));
++      });
++    return () => controller.abort();
+   }, [status, project, page]);
+ 
+   const totalPages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+@@ -49,7 +54,10 @@ export default function App() {
+           <select
+             data-testid="status-filter"
+             value={status}
+-            onChange={(e) => setStatus(e.target.value)}
++            onChange={(e) => {
++              setStatus(e.target.value);
++              setPage(1);
++            }}
+           >
+             {STATUS_OPTIONS.map((o) => (
+               <option key={o.value} value={o.value}>
+@@ -63,7 +71,10 @@ export default function App() {
+           <select
+             data-testid="project-filter"
+             value={project}
+-            onChange={(e) => setProject(e.target.value)}
++            onChange={(e) => {
++              setProject(e.target.value);
++              setPage(1);
++            }}
+           >
+             {PROJECT_OPTIONS.map((o) => (
+               <option key={o.value} value={o.value}>
+diff --git a/workspace/frontend/src/api.ts b/workspace/frontend/src/api.ts
+index fb548d1..114de70 100644
+--- a/workspace/frontend/src/api.ts
++++ b/workspace/frontend/src/api.ts
+@@ -31,8 +31,8 @@ export function buildTasksUrl(query: TaskQuery): string {
+   return `/api/tasks?${params.toString()}`;
+ }
+ 
+-export async function fetchTasks(query: TaskQuery): Promise<TaskPage> {
+-  const res = await fetch(buildTasksUrl(query));
++export async function fetchTasks(query: TaskQuery, signal?: AbortSignal): Promise<TaskPage> {
++  const res = await fetch(buildTasksUrl(query), signal ? { signal } : undefined);
+   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+   return (await res.json()) as TaskPage;
+ }

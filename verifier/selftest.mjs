@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+/**
+ * Self-test for the verifier itself.
+ *
+ *   node verifier/selftest.mjs                 # verdict-logic unit tests (fast, no child processes)
+ *   node verifier/selftest.mjs --integration   # additionally runs real fault injections against the workspace
+ *
+ * The integration part temporarily modifies workspace/ and restores it afterwards — run it only
+ * in a disposable clean clone (not in the working copy you are editing).
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  classifyUiFailure,
+  evaluate,
+  parseTap,
+  parseVitestJson,
+  vitestSummaryFromJson,
+} from './lib.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '..');
+const manifest = JSON.parse(readFileSync(join(here, 'manifest.json'), 'utf8'));
+
+const apiReg = manifest.api.reg;
+const apiNew = manifest.api.new;
+const uiReg = manifest.ui.reg;
+const uiNew = manifest.ui.new;
+const unitNames = manifest.unit.tests;
+
+let passed = 0;
+let failed = 0;
+
+function check(name, cond, detail = '') {
+  if (cond) {
+    passed++;
+    console.log(`  [OK]   ${name}`);
+  } else {
+    failed++;
+    console.log(`  [FAIL] ${name}${detail ? ' — ' + detail : ''}`);
+  }
+}
+
+// ------------------------------------------------------------------ synthetic suites
+
+function tapSuite({ pass = [], fail = [], kind = 'assertion', exitCode = null, signal = null, error = null, summaryOverride = null, planOverride = undefined, dropNames = [], extraResults = [] }) {
+  const results = [
+    ...pass.map((n) => ({ name: n, ok: true, skipped: false, failureKind: null })),
+    ...fail.map((n) => ({ name: n, ok: false, skipped: false, failureKind: kind })),
+    ...extraResults,
+  ].filter((r) => !dropNames.includes(r.name));
+  const summary =
+    summaryOverride ??
+    {
+      tests: results.length,
+      pass: results.filter((r) => r.ok).length,
+      fail: results.filter((r) => !r.ok).length,
+      cancelled: 0,
+      skipped: 0,
+      todo: 0,
+    };
+  const plan = planOverride === undefined ? results.length : planOverride;
+  const exitCodeResolved = exitCode ?? (fail.length > 0 || extraResults.some((r) => !r.ok) ? 1 : 0);
+  return { results, summary, plan, runner: { exitCode: exitCodeResolved, signal, error } };
+}
+
+function vitestSuite({ pass = [], fail = [], kind = 'assertion', exitCode = null, signal = null, error = null, summaryOverride = null }) {
+  const results = [
+    ...pass.map((n) => ({ name: n, ok: true, skipped: false, failureKind: null })),
+    ...fail.map((n) => ({ name: n, ok: false, skipped: false, failureKind: kind })),
+  ];
+  const summary = summaryOverride ?? {
+    total: results.length,
+    passed: pass.length,
+    failed: fail.length,
+    pending: 0,
+    todo: 0,
+  };
+  return { results, summary, runner: { exitCode: exitCode ?? (fail.length > 0 ? 1 : 0), signal, error } };
+}
+
+function unitSuite({ pass = unitNames, fail = [] } = {}) {
+  return {
+    results: [
+      ...pass.map((n) => ({ name: n, ok: true, skipped: false, failureKind: null })),
+      ...fail.map((n) => ({ name: n, ok: false, skipped: false, failureKind: 'assertion' })),
+    ],
+  };
+}
+
+const baselineSuites = () => ({
+  api: tapSuite({ pass: apiReg, fail: apiNew, kind: 'assertion' }),
+  ui: vitestSuite({ pass: uiReg, fail: uiNew, kind: 'assertion' }),
+  unit: unitSuite(),
+});
+
+const solutionSuites = () => ({
+  api: tapSuite({ pass: [...apiReg, ...apiNew] }),
+  ui: vitestSuite({ pass: [...uiReg, ...uiNew] }),
+  unit: unitSuite(),
+});
+
+// ------------------------------------------------------------------ unit tests of the verdict logic
+
+console.log('== unit: verdict logic (evaluate)');
+
+{
+  const s = solutionSuites();
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('solution: everything passes -> verdict true', ev.verdict === true, ev.reasons.join('; '));
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({ pass: [...apiReg, apiNew[0]], fail: apiNew.slice(1) });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('solution: one NEW test fails -> verdict false', ev.verdict === false);
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({ pass: [...apiReg.slice(1), ...apiNew], fail: [apiReg[0]] });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('solution: one REG test fails -> verdict false', ev.verdict === false);
+}
+{
+  const ev = evaluate({ mode: 'baseline', ...baselineSuites(), manifest });
+  check('baseline: REG pass & NEW fail with assertions -> verdict true', ev.verdict === true, ev.reasons.join('; '));
+}
+{
+  const s = baselineSuites();
+  s.api = tapSuite({ pass: [...apiReg, apiNew[0]], fail: apiNew.slice(1) });
+  const ev = evaluate({ mode: 'baseline', ...s, manifest });
+  check('baseline: a NEW test unexpectedly passes -> verdict false', ev.verdict === false);
+}
+{
+  const s = baselineSuites();
+  s.api = tapSuite({ pass: apiReg, fail: apiNew, kind: 'infra' });
+  const ev = evaluate({ mode: 'baseline', ...s, manifest });
+  check('baseline: NEW fails with an infrastructure error -> verdict false', ev.verdict === false);
+}
+{
+  const s = baselineSuites();
+  s.ui = vitestSuite({ pass: uiReg, fail: uiNew, kind: 'other' });
+  const ev = evaluate({ mode: 'baseline', ...s, manifest });
+  check('baseline: UI-NEW fails with a non-assertion error (TypeError) -> verdict false', ev.verdict === false);
+}
+{
+  const s = baselineSuites();
+  s.api = tapSuite({ pass: apiReg, fail: apiNew, kind: 'assertion', exitCode: 0 });
+  const ev = evaluate({ mode: 'baseline', ...s, manifest });
+  check('baseline: runner exit code 0 although tests failed -> verdict false', ev.verdict === false);
+}
+{
+  const s = solutionSuites();
+  s.ui = vitestSuite({ pass: [...uiReg, ...uiNew], exitCode: 1 });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('solution: all pass but UI runner exit code 1 -> verdict false', ev.verdict === false);
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({ pass: [...apiReg, ...apiNew], signal: 'SIGTERM', exitCode: null });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('solution: runner killed by a signal -> verdict false', ev.verdict === false);
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({ pass: [...apiReg, ...apiNew], dropNames: [apiNew[0]] });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('missing test -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('missing test')));
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({
+    pass: [...apiReg, ...apiNew],
+    extraResults: [{ name: apiNew[0], ok: true, skipped: false, failureKind: null }],
+  });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('duplicate test -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('duplicate')));
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({
+    pass: [...apiReg, ...apiNew],
+    extraResults: [{ name: 'NEW unexpected extra test', ok: true, skipped: false, failureKind: null }],
+  });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('unexpected extra test -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('unexpected test')));
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({ pass: [...apiReg, ...apiNew], summaryOverride: { tests: apiReg.length + apiNew.length, pass: 1, fail: 0, cancelled: 0, skipped: 0, todo: 0 } });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('TAP summary pass count mismatch -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('TAP summary pass')));
+}
+{
+  const s = solutionSuites();
+  s.api = tapSuite({ pass: [...apiReg, ...apiNew], planOverride: 99 });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('TAP plan line mismatch -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('TAP plan')));
+}
+{
+  const s = solutionSuites();
+  s.ui = vitestSuite({ pass: [...uiReg, ...uiNew], summaryOverride: { total: 99, passed: 99, failed: 0, pending: 0, todo: 0 } });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('UI vitest summary mismatch -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('vitest summary')));
+}
+{
+  const s = solutionSuites();
+  s.unit = unitSuite({ pass: unitNames.slice(1) });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('missing required unit test -> verdict false', ev.verdict === false && ev.reasons.some((r) => r.includes('missing required test')));
+}
+{
+  const s = solutionSuites();
+  s.unit = unitSuite({ pass: [...unitNames, 'UNIT-BACKEND extra passing solver test'] });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('solver-added passing unit test -> still verdict true', ev.verdict === true, ev.reasons.join('; '));
+}
+{
+  const s = solutionSuites();
+  s.unit = unitSuite({ pass: unitNames, fail: ['UNIT-BACKEND extra failing solver test'] });
+  const ev = evaluate({ mode: 'solution', ...s, manifest });
+  check('solver-added failing unit test -> verdict false', ev.verdict === false);
+}
+{
+  const ev = evaluate({ mode: 'baseline', api: baselineSuites().api, ui: null, unit: unitSuite(), manifest, skippedParts: ['ui'] });
+  check('partial run (--skip-ui) -> verdict false + partial true', ev.verdict === false && ev.partial === true);
+}
+{
+  const ev = evaluate({ mode: 'solution', ...solutionSuites(), manifest, infra: ['backend process exited during start-up (code 1)'] });
+  check('infrastructure failure -> verdict false even if every test looks fine', ev.verdict === false);
+}
+
+console.log('== unit: parsers');
+
+{
+  const tap = [
+    'TAP version 13',
+    'ok 1 - REG health endpoint',
+    'not ok 2 - NEW total reflects status filter',
+    '  ---',
+    "  failureType: 'testCodeFailure'",
+    "  error: |",
+    "    AssertionError [ERR_ASSERTION]: expected 60 to equal 15",
+    "      code: 'ERR_ASSERTION'",
+    '  ...',
+    '1..2',
+    '# tests 2',
+    '# pass 1',
+    '# fail 1',
+    '# cancelled 0',
+    '# skipped 0',
+    '# todo 0',
+  ].join('\n');
+  const parsed = parseTap(tap);
+  check('parseTap: plan/summary/results', parsed.plan === 2 && parsed.summary.tests === 2 && parsed.summary.pass === 1 && parsed.summary.fail === 1 && parsed.results.length === 2);
+  check('parseTap: failing test classified as assertion', parsed.results[1].ok === false && parsed.results[1].failureKind === 'assertion');
+}
+{
+  const report = {
+    numTotalTests: 3,
+    numPassedTests: 1,
+    numFailedTests: 2,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: 'D:/x/src/__verifier__/verifier.spec.tsx',
+        assertionResults: [
+          { title: 'UI-REG renders', status: 'passed', failureMessages: [] },
+          { title: 'UI-NEW resets page', status: 'failed', failureMessages: ["AssertionError: expected 2 to be 1"] },
+          { title: 'UI-NEW stale', status: 'failed', failureMessages: ['TypeError: cannot read x'] },
+        ],
+      },
+    ],
+  };
+  const parsed = parseVitestJson(report);
+  check('parseVitestJson: names + status', parsed.length === 3 && parsed[0].ok === true && parsed[1].ok === false);
+  check('parseVitestJson: failure kinds', parsed[1].failureKind === 'assertion' && parsed[2].failureKind === 'other');
+  const prefixed = parseVitestJson(report, 'UNIT-BACKEND');
+  check('parseVitestJson: prefix', prefixed[0].name === 'UNIT-BACKEND UI-REG renders');
+  const s = vitestSummaryFromJson(report);
+  check('vitestSummaryFromJson', s.total === 3 && s.passed === 1 && s.failed === 2 && s.pending === 0);
+}
+{
+  check('classifyUiFailure: assertion', classifyUiFailure('AssertionError: expected 2 to be 1') === 'assertion');
+  check('classifyUiFailure: expected ... to ...', classifyUiFailure("expected '第 2 / 6 页' to be '第 1 / 6 页'") === 'assertion');
+  check('classifyUiFailure: other (TypeError)', classifyUiFailure('TypeError: Cannot read properties of undefined') === 'other');
+  check('classifyUiFailure: infra (ECONNREFUSED)', classifyUiFailure('Error: connect ECONNREFUSED 127.0.0.1:3000') === 'infra');
+  check('classifyUiFailure: empty -> other', classifyUiFailure('') === 'other');
+}
+
+// ------------------------------------------------------------------ integration: real fault injections
+
+const wantsIntegration = process.argv.includes('--integration');
+
+async function integration() {
+  const run = (mode, env = {}) => {
+    const r = spawnSync(process.execPath, [join(here, 'run.mjs'), '--mode', mode], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    });
+    return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+  };
+
+  const paths = {
+    server: join(root, 'workspace', 'backend', 'src', 'server.js'),
+    app: join(root, 'workspace', 'backend', 'src', 'app.js'),
+    repo: join(root, 'workspace', 'backend', 'src', 'tasksRepo.js'),
+    api: join(root, 'workspace', 'frontend', 'src', 'api.ts'),
+    appTsx: join(root, 'workspace', 'frontend', 'src', 'App.tsx'),
+  };
+  const originals = {};
+  for (const [k, p] of Object.entries(paths)) originals[k] = readFileSync(p, 'utf8');
+
+  const extraFiles = [
+    join(root, 'workspace', 'backend', 'test', 'solver_extra.test.js'),
+    join(root, 'workspace', 'frontend', 'src', 'solver_extra.test.tsx'),
+  ];
+
+  const restoreAll = () => {
+    for (const [k, p] of Object.entries(paths)) writeFileSync(p, originals[k], 'utf8');
+    for (const f of extraFiles) {
+      try {
+        if (existsSync(f)) unlinkSync(f);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  try {
+    console.log('== integration: fault injections against the workspace');
+
+    let r = run('baseline');
+    check('sanity: baseline (initial workspace) passes with exit code 0', r.status === 0, `exit=${r.status}`);
+
+    r = run('solution');
+    check('inject: solution mode on the unpatched workspace -> NOT MET (exit 1)', r.status === 1, `exit=${r.status}`);
+
+    writeFileSync(paths.server, "throw new Error('selftest: backend crash');\n" + originals.server, 'utf8');
+    r = run('baseline');
+    check('inject: backend crashes on start -> baseline NOT MET with an infra reason', r.status === 1 && /exited during start-up|did not become healthy/.test(r.out), `exit=${r.status}`);
+    writeFileSync(paths.server, originals.server, 'utf8');
+
+    writeFileSync(paths.app, originals.app.replace('DEFAULT_PAGE_SIZE = 10', 'DEFAULT_PAGE_SIZE = 20'), 'utf8');
+    r = run('baseline');
+    check('inject: default pageSize changed 10 -> 20 (regression) -> baseline NOT MET', r.status === 1, `exit=${r.status}`);
+    writeFileSync(paths.app, originals.app, 'utf8');
+
+    r = run('solution');
+    check('inject: initial workspace is not a solution -> still NOT MET', r.status === 1, `exit=${r.status}`);
+
+    const apply = spawnSync(process.execPath, [join(root, 'reference-solution', 'apply.mjs'), '--target', join(root, 'workspace')], { cwd: root, encoding: 'utf8' });
+    check('sanity: reference-solution/apply.mjs applies cleanly', apply.status === 0, (apply.stderr ?? '').slice(0, 200));
+
+    r = run('solution');
+    check('sanity: reference solution -> solution mode passes with exit code 0', r.status === 0, `exit=${r.status}`);
+
+    writeFileSync(extraFiles[0], "import { it, expect } from 'vitest';\nit('solver extra backend test', () => { expect(1 + 1).toBe(2); });\n", 'utf8');
+    writeFileSync(extraFiles[1], "import { it, expect } from 'vitest';\nit('solver extra frontend test', () => { expect(1 + 1).toBe(2); });\n", 'utf8');
+    r = run('solution');
+    check('accept: solver-added passing unit tests -> solution still passes (exit 0)', r.status === 0, `exit=${r.status}`);
+    for (const f of extraFiles) unlinkSync(f);
+
+    r = run('solution', { VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS: '1' });
+    check('inject: printed every PASS then exited abnormally (code 3) -> NOT MET', r.status === 1, `exit=${r.status}`);
+  } finally {
+    restoreAll();
+  }
+}
+
+if (wantsIntegration) {
+  await integration();
+}
+
+console.log('');
+if (failed === 0) {
+  console.log(`selftest: ALL OK (${wantsIntegration ? 'unit + integration' : 'unit only'}; ${passed} checks)`);
+  process.exit(0);
+} else {
+  console.log(`selftest: FAILED (${failed} failed / ${passed} ok)`);
+  process.exit(1);
+}
