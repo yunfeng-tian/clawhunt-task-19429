@@ -94,4 +94,4 @@ npm run dev             # 打开 http://127.0.0.1:5173/
 
 > **性质说明**：上表是 **Agent 自动化**（脚本驱动无头浏览器）产生的真实结果，与负责人本人在浏览器中的操作相互独立，**不替代第 2 节的人工复核结论**。
 > 同样，`verifier/run.mjs` 的 baseline / solution 输出、`verifier/selftest.mjs` 的单测与集成变异都是 Agent 自动化测试。
-> 原始 JSON 保存在本地 `%TEMP%\clawhunt-19429-r3-logs\review_browser_result.json`（未提交进仓库，避免把机器本地路径写进交付物）。
+> 已归档（匿名可取回）：驱动脚本 `evidence/review_browser.mjs`、脱敏后的原始结果 `evidence/review_browser_result.json`、说明 `evidence/README.md`（均在公开仓库同一 commit 下）。
