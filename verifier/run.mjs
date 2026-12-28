@@ -101,7 +101,9 @@ function run(cmd, cmdArgs, opts = {}) {
   };
 }
 
-const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+/** SHA256 of the LF-normalised text content (a CRLF checkout of the same file hashes the same). */
+const sha256 = (file) =>
+  createHash('sha256').update(readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), 'utf8').digest('hex');
 
 /** The shipped (existing) test files must stay byte-identical — see manifest.integrity.sha256. */
 function checkIntegrity(infra) {
