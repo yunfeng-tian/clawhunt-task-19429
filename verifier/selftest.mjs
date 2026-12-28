@@ -502,12 +502,12 @@ async function integration() {
     }
     resetWorkspace();
 
-    writeFileSync(p.app, orig.app.replace('DEFAULT_PAGE_SIZE = 10', 'DEFAULT_PAGE_SIZE = 20'), 'utf8');
+    writeFileSync(p.app, orig.app.replace("res.json({ status: 'ok' })", "res.json({ status: 'down' })"), 'utf8');
     r = verify('baseline');
     checkRejectedByAssertion(
-      'inject: default pageSize changed 10 -> 20 (regression) -> baseline NOT MET (REG assertion fails)',
+      'inject: /api/health answers status "down" (regression) -> baseline NOT MET (REG health assertion fails)',
       r,
-      'REG list tasks default paging',
+      'REG health endpoint',
     );
     resetWorkspace();
 
@@ -650,11 +650,17 @@ async function integration() {
 
     r = verify('solution', { VERIFIER_SELFTEST_CRASH_AFTER_ALL_PASS: '1' });
     {
+      // Process-level rejection: the test file aborts after printing its results, so the verdict is
+      // NOT MET through the runner exit code / manifest mismatch — not through an assertion failure.
       const run = parseVerifierRun(r.out);
+      const assertionFailures = run.results.filter((x) => !x.ok && x.kind === 'assertion');
       check(
-        'inject: printed every PASS then exited abnormally (code 3) -> NOT MET (runner exit code 3 in reasons)',
-        r.status === 1 && run.notMet && run.reasons.some((x) => x.includes('runner exit code 3')),
-        `exit=${r.status} reasons=[${run.reasons.join(' | ')}]`,
+        'inject: printed every PASS then exited abnormally -> NOT MET (process-level: runner exit code + manifest mismatch, no assertion failure)',
+        r.status === 1 &&
+          run.notMet &&
+          run.reasons.some((x) => x.includes('runner exit code')) &&
+          assertionFailures.length === 0,
+        `exit=${r.status} assertionFailures=${assertionFailures.length} reasons=[${run.reasons.join(' | ')}]`,
       );
     }
     resetWorkspace();
