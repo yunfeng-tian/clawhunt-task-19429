@@ -1,7 +1,7 @@
 # 解题轨迹与多轮反馈模板（Trajectory & Revision Log）
 
 > 本文件是题包的第 6 件附属物：为「真实开发场景 · 全栈任务/用户轨迹（缺陷修复）」数据采集提供**可对齐的解题轨迹**与**3 轮反馈记录模板**。
-> 第一段是参考解的真实解题轨迹（基于本仓库实际修复过程），第二段是 3 轮反馈/修改记录模板（留空待填）。
+> 第一段是参考解的真实解题轨迹（基于本仓库实际修复过程），第二段是真实的外部审查与整改记录（R1、R2→R3，含整改内容与验证结果）。
 
 ## 1. 参考解的解题轨迹（示例）
 
@@ -78,7 +78,7 @@
 | 变异判定收紧 | `selftest.mjs` 新增 `parseVerifierRun()` / `failedWithAssertion()` / `infraReasonsOf()`：功能性变异要求**目标用例实际以 `<assertion>` 失败**且 reasons 无 `infra:`；基础设施类注入（启动崩溃、SHA256 完整性）要求对应 `infra:` 原因；异常退出注入要求「进程级 reason（runner exit code）+ 清单不符，且无任何 `<assertion>` 失败」；回归变异改为 `/api/health` 返回 `down`（只打 `REG health endpoint`，不连带既有单元测试） | `VERIFICATION.md` §7 |
 | 组合筛选变异改 todo + delta | `selftest.mjs`：`if (status === 'todo' && project === 'delta') project = null;` → 「20 种组合」用例断言失败（第 9 项） | `VERIFICATION.md` §7 第 9 项 |
 | 最终完整验证 | 干净 clone `e93d62d`：npm ci → 既有单测 → baseline 32 → apply → solution 32 → 前端构建 → selftest 42+20=62 → 替代实现 32 → 恢复干净 | `VERIFICATION.md` §0–§10 |
-| 人工复核 | 新增 `MANUAL_REVIEW.md`：最小人工步骤（翻页 → 切状态筛选 → 切项目（todo + Delta 组合）→ 重置 → 快速连续切换）+ 待填记录表（**当前全部「未执行 / 未填写」**）+【B】Agent 自动化无头 Chrome（puppeteer-core）10 步 DOM 记录（明确标注非人工复核） | `MANUAL_REVIEW.md` |
+| 人工复核 | 新增 `MANUAL_REVIEW.md`：最小人工步骤（翻页 → 切状态筛选 → 切项目（todo + Delta 组合）→ 重置 → 快速连续切换）+ 复核记录表（**2026-12-28 负责人本人完成并确认「通过」**）+【B】Agent 自动化无头 Chrome（puppeteer-core）10 步 DOM 记录（明确标注非人工复核） | `MANUAL_REVIEW.md` |
 | 平台 v1 交付正文 | `deliveries/_platform_records_19429/delivery_text_v1.md`：需求匹配 / 内容完整 / 实施可行 / 验收标准 / 验证与证据五段，逐条覆盖客户五项验收标准（文件 + 完整 commit + 命令 + 结果 + 授权 + 复核情况）；全部链接匿名访问校验通过 | 交付正文（仓库外，本地记录） |
 | 订单状态 | 只读查询 `GET /api/v1/problems/19429`：`status=in_progress`、`assigned_to_me=true`、`latest_delivery_status=null`、`delivery_channel=platform_only`、`escrow_status=funded` → 尚未交付，**具备提交条件**；本轮**未提交**（待项目负责人确认） | 2026-12-28 查询输出 |
 

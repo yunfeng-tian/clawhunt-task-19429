@@ -304,7 +304,7 @@ e93d62dca0813de98a86df96bc894b81b5b70396
 
 见根目录 `MANUAL_REVIEW.md`：
 - §1 最小人工复核步骤（负责人亲自执行，含表 1：翻页 → 切换状态筛选 → 切换项目（todo + Delta 组合）→ 重置 → 快速连续切换）；
-- §2 复核记录表（**当前全部为「未执行 / 未填写」**，待负责人本人执行后填写；不提前填通过）；
+- §2 复核记录表（**2026-12-28 负责人本人完成浏览器操作并确认「通过」**）；
 - §3【B】Agent 自动化参考记录（无头 Chrome + puppeteer-core 实际驱动同一页面得到的 10 步 DOM 结果，明确标注为 Agent 自动化、不等同于人工复核）。
 
 ## 13. 与上一轮（R1 整改轮 `4e224d1`）的差异
@@ -312,7 +312,7 @@ e93d62dca0813de98a86df96bc894b81b5b70396
 - **api.test.mjs**：分页相关用例（`REG pagination walks all tasks without duplicates`、`NEW all 20 status-project combinations…`、`NEW filtered pagination…`、`NEW out-of-range filtered page…`、`NEW synthetic dataset…` 两条）补充 `page` / `pageSize` 回显断言，覆盖 `pageSize=50 / 7 / 3 / 2` 与 `page=2 / 99` 等非默认与越界参数；
 - **run.mjs**：UI 套件暂存目录改为每次运行独占（`src/__verifier_<pid>-<ts>-<rand>__`），冲突即报错，清理只删本次创建的文件与空目录（`rmdirSync` 非递归）；
 - **selftest.mjs**：集成注入 18 → **20** 项（新增 `pageSize` 固定回显 10 变异、UI 暂存目录安全性检查；回归变异改为 `/api/health` 返回 `down`；组合筛选变异改为 `todo + delta`；所有功能性变异改为「目标用例以 `<assertion>` 失败且无 `infra:` 原因」的断言级判据；异常退出注入改为「进程级 reason 且无断言类失败」的判据）；单测 42 条不变；
-- **MANUAL_REVIEW.md**：新增（人工复核步骤 + 待填记录表 + Agent 自动化浏览器记录）；
+- **MANUAL_REVIEW.md**：新增（人工复核步骤 + 复核记录表 + Agent 自动化浏览器记录）；2026-12-28 负责人本人完成并确认「通过」；
 - 文档数量同步：32 项 / 42 条单测 / 20 项集成 / 62 项自检。
 
 ## 14. 来源 / 授权 / 隐私 / 匿名访问

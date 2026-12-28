@@ -12,7 +12,7 @@
 ├── README.md                  本文件（题包总览 + 复现命令）
 ├── VERIFICATION.md            真实运行记录（干净 clone 上的命令、退出码、原始输出、环境版本）
 ├── REVIEW_CHECKLIST.md        工程师复核清单（供项目负责人实际复核 verifier；结论区待复核人填写）
-├── MANUAL_REVIEW.md           人工复核：最小步骤（负责人亲自执行）+ 待填记录表 + Agent 自动化浏览器记录
+├── MANUAL_REVIEW.md           人工复核：最小步骤 + 复核记录（2026-12-28 负责人本人完成：通过）+ Agent 自动化浏览器记录
 ├── evidence/                  浏览器自动化证据（Agent 自动化）：review_browser.mjs + 脱敏结果 review_browser_result.json + README.md
 ├── TRAJECTORY.md              解题轨迹示例 + 多轮反馈（3 轮）模板 + 外部审查（R1/R2/R3）整改记录
 ├── sources.md                 来源与授权说明（原创声明、依赖许可证清单）
